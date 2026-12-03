@@ -115,7 +115,9 @@ async function renderToday() {
     kcal: t.kcal + num(e.kcal), protein: t.protein + num(e.protein), carbs: t.carbs + num(e.carbs), fat: t.fat + num(e.fat),
   }), { kcal: 0, protein: 0, carbs: 0, fat: 0 });
 
-  $('targetCard').innerHTML = targets ? targetCard(tot, targets) : setTargetsCard(tot);
+  const first = targets ? null : (await getPeriods())[0];
+  if (token !== renderToken) return;
+  $('targetCard').innerHTML = targets ? targetCard(tot, targets) : setTargetsCard(tot, first);
 
   const container = $('meals');
   if (!entries.length) {
@@ -167,23 +169,25 @@ function targetCard(tot, t) {
   return `<div class="card target-wrap${t.special ? ' special' : ''}" id="targetTap">${top}<div class="target">${ringSvg(tot.kcal, num(t.kcal), st)}
     <div class="target-info"><div class="left ${st}">${leftText}</div>${macros}</div></div></div>`;
 }
-function setTargetsCard(tot) {
+// No target for this day: either none set yet, or the day is before the first "From date".
+function setTargetsCard(tot, first) {
+  const hint = first ? `ยังไม่มีเป้าหมายในวันนี้ (เป้าหมายเริ่ม${fromLabel(first.from)})` : 'ตั้งเป้าหมายจาก TDEE เพื่อดูว่าเหลืออีกเท่าไร';
+  const btn = first ? '<button class="btn small" id="dayOnly">ตั้งเฉพาะวันนี้</button>' : '<button class="btn primary small" id="goSettings">ตั้งเป้าหมาย</button>';
   return `<div class="card set-targets"><div><b>${fmt0(tot.kcal)} kcal</b>
       <div class="hint" style="margin:2px 0 0">P ${fmt(tot.protein)} · C ${fmt(tot.carbs)} · F ${fmt(tot.fat)} g</div>
-      <div class="hint" style="margin:6px 0 0">ตั้งเป้าหมายจาก TDEE เพื่อดูว่าเหลืออีกเท่าไร</div></div>
-    <button class="btn primary small" id="goSettings">ตั้งเป้าหมาย</button></div>`;
+      <div class="hint" style="margin:6px 0 0">${hint}</div></div>
+    ${btn}</div>`;
 }
 $('targetCard').addEventListener('click', (ev) => {
   if (ev.target.id === 'goSettings') { showView('settings'); return; }
-  if (ev.target.closest('#targetTap')) openDayTarget();
+  if (ev.target.closest('#targetTap') || ev.target.id === 'dayOnly') openDayTarget();
 });
 
 // One-day special target (sheet from the Today target card)
 const dtDialog = $('dayTargetDialog');
 const dtForm = $('dayTargetForm');
 async function openDayTarget() {
-  const t = await targetFor(currentDate);
-  if (!t) return;
+  const t = (await targetFor(currentDate)) || { base: null, special: false };
   $('dayTargetDate').textContent = `${thaiDate(currentDate)} · ใช้เฉพาะวันนี้`;
   for (const k of TARGET_KEYS) dtForm[k].value = num(t[k]) || '';
   $('dayTargetBase').textContent = t.base ? `ค่าตั้งต้นของวันนี้: ${targetText(t.base)}` : 'ยังไม่มีค่าตั้งต้น';
@@ -586,8 +590,6 @@ $('saveTargets').addEventListener('click', async () => {
   t.from = tForm.from.value || EARLIEST;
   try {
     const periods = (await getPeriods()).filter((p) => p.from !== t.from);
-    // The first period ever covers all earlier days.
-    if (!periods.length) t.from = t.from <= todayStr() ? EARLIEST : t.from;
     await DB.setSetting('targetPeriods', [...periods, t].sort((a, b) => a.from.localeCompare(b.from)));
     toast(t.from === EARLIEST ? 'บันทึกเป้าหมายแล้ว' : `บันทึกเป้าหมาย${fromLabel(t.from)}แล้ว`);
     renderSettings();
