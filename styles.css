@@ -256,3 +256,14 @@ body.signed-out .tabbar, body.signed-out .fab, body.signed-out .view { display: 
   background: var(--text); color: var(--bg); font-size: 13px; padding: 6px 12px; border-radius: 999px; opacity: .85; }
 #welcome label.btn { display: flex; justify-content: center; align-items: center; cursor: pointer; }
 .disabled { opacity: .5; pointer-events: none; }
+
+/* Release 2, Sprint 4: AI nutrition (B1–B3) */
+.ai-box { margin: 4px 0 10px; }
+.ai-btn { background: linear-gradient(90deg, #7C3AED, #2563EB); border-color: transparent; color: #fff; margin-bottom: 4px; }
+.ai-btn:disabled { background: var(--line); color: var(--muted); }
+.ai-count { font-size: 13px; color: var(--muted); margin: 0 0 6px; text-align: center; }
+.ai-count.full { color: var(--under); font-weight: 600; }
+.ai-note { white-space: pre-line; font-size: 14px; padding: 10px 12px; border-radius: 12px; margin: 0 0 8px;
+  background: rgba(220, 38, 38, .08); color: var(--text); }
+.ai-note.ok { background: rgba(124, 58, 237, .10); }
+input.ai-filled { background: rgba(124, 58, 237, .10); }

@@ -134,6 +134,7 @@
       <p class="group-label">บัญชี</p>
       <div class="card list">
         <div class="acct"><div class="avatar" id="acctAvatar"></div><div><span id="acctName"></span><small id="acctEmail"></small></div></div>
+        <div class="list-row">AI วันนี้<span class="unit" id="aiToday">–</span></div>
         <button class="list-row link danger-text" id="logoutBtn">ออกจากระบบ</button>
       </div>
 
@@ -199,6 +200,11 @@
       <div class="photo-preview" id="photoPreview" hidden>
         <img id="photoImg" alt="รูปมื้ออาหาร">
         <button type="button" class="photo-remove" id="photoRemove" aria-label="ลบรูป">✕</button>
+      </div>
+      <div class="ai-box" id="aiBox" hidden>
+        <button type="button" class="btn ai-btn block" id="aiBtn">✨ ให้ AI ประเมินโภชนาการจากรูป</button>
+        <p class="ai-count" id="aiCount"></p>
+        <p class="ai-note" id="aiNote" hidden></p>
       </div>
       <p class="scan-info" id="scanInfo" hidden></p>
       <label>ชื่ออาหาร<input name="name" required autocomplete="off" placeholder="เช่น ผัดกะเพราหมูไข่ดาว"></label>

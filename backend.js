@@ -77,6 +77,20 @@ const Backend = window.FakeBackend || (() => {
       await sb.auth.signOut();
     },
 
+    // ---------- Sprint 4: AI nutrition (server function ai-estimate, 20 answers per person per day) ----------
+    async aiUsage() { // { used, limit } or { error }
+      const { data, error } = await sb.functions.invoke('ai-estimate', { body: { usage: true } });
+      if (error || !data) return { error: code(error) === 'offline' ? 'offline' : 'ai_failed' };
+      return data;
+    },
+    // kind 'meal' (a dish) or 'label' (nutrition label). Returns { result, used, limit } or { error, used, limit }.
+    async aiEstimate(blob, kind = 'meal') {
+      const image = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+      const { data, error } = await sb.functions.invoke('ai-estimate', { body: { kind, image, mime: blob.type || 'image/jpeg' } });
+      if (error || !data) return { error: code(error) === 'offline' ? 'offline' : 'ai_failed' };
+      return data;
+    },
+
     // ---------- Sprint 3: the person's data (tables entries, foods, plans, settings + photos bucket) ----------
     // Every call throws an Error with .code ('offline' or 'unknown') when it fails.
     data: (() => {

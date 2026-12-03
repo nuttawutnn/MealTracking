@@ -623,6 +623,68 @@ T('UT-60', '+', 'C1 Settings', 'Settings no longer shows the 14-day backup warni
   return !body.includes('14 วัน') && !body.includes('iPhone อาจล้าง') && body.includes('คลาวด์') && 'cloud note, no warning';
 });
 
+// ---------- Release 2, Sprint 4: AI nutrition from a photo (B1–B3) ----------
+const setAi = (p, mode, used) => p.evaluate(([m, u]) => { if (m) localStorage.setItem('fake.ai', m); if (u != null) localStorage.setItem('fake.aiUsed', String(u)); }, [mode, used]);
+const aiCalls = async (p) => (await fakeMail(p)).filter((m) => m.type === 'ai').length;
+async function photoSheet(p) {
+  await p.click('#addBtn'); await wait(p);
+  await p.setInputFiles('#photoInput', { name: 'meal.png', mimeType: 'image/png', buffer: PHOTO }); await wait(p, 400);
+}
+const vals = (p) => p.evaluate(() => ['name', 'kcal', 'protein', 'carbs', 'fat'].map((n) => document.querySelector(`#entryForm [name=${n}]`).value).join('|'));
+T('UT-61', '+', 'B1/B2 Add food + AI', 'Take a photo and let AI estimate', 'Counter 0/20 → 1/20; name and values filled and tinted; note says it is an estimate; saving logs 650 kcal', async (p) => {
+  await photoSheet(p);
+  const before = await text(p, '#aiCount');
+  await p.click('#aiBtn'); await wait(p, 400);
+  const v = await vals(p); const note = await text(p, '#aiNote'); const after = await text(p, '#aiCount');
+  const tinted = await p.$$eval('#entryForm .ai-filled', (x) => x.length);
+  await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  const meals = await text(p, '#meals');
+  return before.includes('0/20') && after.includes('1/20') && v === 'ผัดกะเพราหมูสับไข่ดาว|650|28|70|28' && tinted === 5 && note.includes('ประมาณ')
+    && meals.includes('ผัดกะเพรา') && meals.includes('650') && `${before} → ${after}; ${v}`;
+});
+T('UT-62', '−', 'B3 AI quota', '20 AI answers already used today', 'Button disabled; "ใช้ AI ครบ 20/20 ครั้งแล้ววันนี้" message; no AI call; values can still be typed', async (p) => {
+  await setAi(p, 'ok', 20); await photoSheet(p);
+  const dis = await p.isDisabled('#aiBtn'); const msg = await text(p, '#aiCount');
+  await p.click('#aiBtn', { force: true }); await wait(p, 300);
+  await p.fill('#entryForm [name=name]', 'กรอกเอง'); await p.fill('#entryForm [name=kcal]', '400'); await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  return dis && msg.includes('ครบ 20/20') && (await aiCalls(p)) === 0 && (await text(p, '#meals')).includes('กรอกเอง') && msg;
+});
+T('UT-63', '−', 'B2 AI answer', 'Photo is not food', 'Message says no food seen and not counted; counter stays 0/20; fields stay empty', async (p) => {
+  await setAi(p, 'not_food'); await photoSheet(p);
+  await p.click('#aiBtn'); await wait(p, 400);
+  const note = await text(p, '#aiNote'); const c = await text(p, '#aiCount');
+  return note.includes('ไม่เห็นอาหาร') && note.includes('ไม่นับโควต้า') && c.includes('0/20') && (await vals(p)) === '||||' && note;
+});
+T('UT-64', '−', 'B2 AI answer', 'AI unsure, or AI busy', 'Each shows its own message; neither is counted', async (p) => {
+  await setAi(p, 'unsure'); await photoSheet(p);
+  await p.click('#aiBtn'); await wait(p, 400); const a = await text(p, '#aiNote');
+  await setAi(p, 'busy'); await p.click('#aiBtn'); await wait(p, 400); const b = await text(p, '#aiNote');
+  const c = await text(p, '#aiCount');
+  return a.includes('ไม่แน่ใจ') && b.includes('คนใช้เยอะ') && c.includes('0/20') && `${a} / ${b}`;
+});
+T('UT-65', '−', 'B2 AI answer', 'No internet when pressing the AI button', '"ไม่มีอินเทอร์เน็ต ใช้ AI ไม่ได้" message; nothing filled', async (p) => {
+  await photoSheet(p);
+  await offline(p, true); await p.click('#aiBtn'); await wait(p, 400);
+  const note = await text(p, '#aiNote'); await offline(p, false);
+  return note.includes('ไม่มีอินเทอร์เน็ต') && (await vals(p)) === '||||' && note;
+});
+T('UT-66', '+', 'B1 Add food + AI', 'The AI button appears only with a new photo', 'No AI box without a photo or after removing the photo', async (p) => {
+  await p.click('#addBtn'); await wait(p); const a = await p.isVisible('#aiBox');
+  await p.setInputFiles('#photoInput', { name: 'meal.png', mimeType: 'image/png', buffer: PHOTO }); await wait(p, 400); const b = await p.isVisible('#aiBox');
+  await p.click('#photoRemove'); await wait(p); const c = await p.isVisible('#aiBox');
+  return !a && b && !c && 'hidden → shown with photo → hidden after ✕';
+});
+T('UT-67', '+', 'B2 AI answer', 'A name typed first is kept; editing a value removes the AI tint', 'Name stays "ข้าวกะเพรา"; kcal edited to 500 is no longer tinted', async (p) => {
+  await photoSheet(p);
+  await p.fill('#entryForm [name=name]', 'ข้าวกะเพรา');
+  await p.click('#aiBtn'); await wait(p, 400);
+  await p.fill('#entryForm [name=kcal]', '500');
+  const name = await p.inputValue('#entryForm [name=name]');
+  const kcalTint = await p.$eval('#entryForm [name=kcal]', (i) => i.classList.contains('ai-filled'));
+  const protTint = await p.$eval('#entryForm [name=protein]', (i) => i.classList.contains('ai-filled'));
+  return name === 'ข้าวกะเพรา' && !kcalTint && protTint && 'name kept; kcal untinted after edit';
+});
+
 // =====================================================================
 // SYSTEM INTEGRATION TESTING: screens working together, data flowing between them
 // =====================================================================
@@ -847,6 +909,18 @@ T('SIT-21', '+', 'Cloud data + photos', 'A food with a photo is still there afte
   await p.reload(); await wait(p, 600);
   const meals = await text(p, '#meals'); const thumb = await p.isVisible('img.thumb');
   return meals.includes('มีรูป') && thumb && (await cloudCount(p, 'u-ning', 'photos')) === 1 && 'entry + photo back after reload';
+});
+
+T('SIT-22', '+', 'AI + Today + My foods + Summary + Settings', 'An AI-estimated meal flows to every screen', 'Today, My foods and Summary show 650 kcal; Settings shows AI today 1/20; reopening the sheet starts clean', async (p) => {
+  await photoSheet(p); await p.click('#aiBtn'); await wait(p, 400);
+  await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  const meals = await text(p, '#meals');
+  await p.click('#addBtn'); await wait(p); const clean = !(await p.isVisible('#aiNote')) && (await p.$$eval('#entryForm .ai-filled', (x) => x.length)) === 0;
+  await p.click('#cancelBtn'); await wait(p);
+  await tab(p, 'summary'); const aria = await p.getAttribute('.week-chart', 'aria-label');
+  await tab(p, 'settings'); await wait(p, 300); const ai = await text(p, '#aiToday');
+  const foods = await p.evaluate(async () => (await DB.all('foods')).map((f) => `${f.name}:${f.kcal}`).join());
+  return meals.includes('650') && aria.includes('650 kcal') && ai.includes('1/20') && foods.includes('ผัดกะเพราหมูสับไข่ดาว:650') && clean && `AI today ${ai}; ${foods}`;
 });
 
 // ---------- run ----------

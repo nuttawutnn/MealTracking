@@ -352,7 +352,65 @@ function renderSuggestions() {
 function showPhoto(url) {
   $('photoPreview').hidden = !url;
   $('photoImg').src = url || '';
+  showAi();
 }
+
+// ---------- B1–B3 AI nutrition from the photo (Release 2, Sprint 4) ----------
+let ai = { used: null, limit: 20 };
+const AI_MSG = {
+  not_food: 'AI ไม่เห็นอาหารในรูปนี้ ลองถ่ายใหม่ หรือกรอกเอง (ไม่นับโควต้า)',
+  unsure: 'AI ไม่แน่ใจว่าเป็นอาหารอะไร ลองถ่ายให้ชัดขึ้น หรือกรอกเอง (ไม่นับโควต้า)',
+  ai_busy: 'ตอนนี้ AI มีคนใช้เยอะ ลองใหม่อีกสักครู่ (ไม่นับโควต้า)',
+  offline: 'ไม่มีอินเทอร์เน็ต ใช้ AI ไม่ได้ตอนนี้',
+  not_configured: 'AI ยังไม่พร้อมใช้งาน (ยังไม่ได้ใส่คีย์ AI)',
+  ai_failed: 'AI ประเมินไม่สำเร็จ ลองใหม่ หรือกรอกเอง (ไม่นับโควต้า)',
+};
+const aiFull = () => ai.used != null && ai.used >= ai.limit;
+function aiCountText() {
+  if (ai.used == null) return '';
+  return aiFull() ? `ใช้ AI ครบ ${ai.limit}/${ai.limit} ครั้งแล้ววันนี้ กรอกเองหรือลองใหม่พรุ่งนี้` : `ใช้ AI วันนี้ ${ai.used}/${ai.limit} ครั้ง`;
+}
+function paintAi() {
+  $('aiCount').textContent = aiCountText();
+  $('aiCount').classList.toggle('full', aiFull());
+  $('aiBtn').disabled = aiFull() || $('aiBtn').classList.contains('busy');
+}
+function setAiNote(text, ok = false) {
+  const n = $('aiNote'); n.textContent = text || ''; n.hidden = !text; n.classList.toggle('ok', ok);
+}
+async function loadAiUsage() {
+  const r = await Backend.aiUsage();
+  if (!r.error) ai = { used: r.used, limit: r.limit };
+  paintAi();
+  return r;
+}
+function showAi() {
+  const on = !!pendingPhoto && !planCtx;
+  $('aiBox').hidden = !on;
+  if (!on) { setAiNote(''); return; }
+  paintAi();
+  loadAiUsage();
+}
+function clearAiMarks() { form.querySelectorAll('.ai-filled').forEach((i) => i.classList.remove('ai-filled')); }
+$('aiBtn').addEventListener('click', async () => {
+  if (!pendingPhoto || aiFull()) return;
+  const btn = $('aiBtn');
+  btn.classList.add('busy'); btn.disabled = true; btn.textContent = '✨ AI กำลังดูรูป…';
+  setAiNote('');
+  const r = await Backend.aiEstimate(pendingPhoto.blob, 'meal');
+  btn.classList.remove('busy'); btn.textContent = '✨ ให้ AI ประเมินโภชนาการจากรูป';
+  if (r.used != null) ai = { used: r.used, limit: r.limit || 20 };
+  paintAi();
+  if (r.error) { if (r.error !== 'quota') setAiNote(AI_MSG[r.error] || AI_MSG.ai_failed); return; }
+  const x = r.result;
+  clearAiMarks();
+  if (!form.name.value.trim()) { form.name.value = x.name; form.name.classList.add('ai-filled'); }
+  form.portion.value = 1;
+  for (const k of MACRO_KEYS) { form[k].value = x[k]; form[k].classList.add('ai-filled'); }
+  updateTotalLine();
+  setAiNote(`✨ AI ประเมิน: ${x.name}${x.portion ? ` (${x.portion})` : ''}\nค่าเป็นการประมาณ โดยเฉพาะปริมาณ กรุณาตรวจและแก้ก่อนบันทึก`, true);
+});
+form.addEventListener('input', (ev) => ev.target.classList && ev.target.classList.remove('ai-filled'));
 let planCtx = null; // { date, meal } when S2 adds a new food to the week plan
 async function openDialog(entry, ctx = null) {
   form.reset();
@@ -363,6 +421,7 @@ async function openDialog(entry, ctx = null) {
   pendingPhoto = null;
   keepPhotoId = entry ? entry.photoId || null : null;
   setScanned(null);
+  clearAiMarks(); setAiNote('');
   $('dialogTitle').textContent = ctx ? 'เพิ่มในแผน' : entry ? 'แก้ไขอาหาร' : 'เพิ่มอาหาร';
   $('deleteBtn').hidden = !entry;
   $('searchBox').hidden = !!entry;
@@ -1013,6 +1072,7 @@ async function renderSettings() {
   const current = periodFor(periods, today);
   fillTargetForm(current, mondayOf(today));
   renderPeriods(periods, current);
+  Backend.aiUsage().then((r) => { $('aiToday').textContent = r.error ? '–' : `${r.used}/${r.limit} ครั้ง`; });
   const last = await DB.getSetting('lastBackupAt');
   const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
   $('lastBackup').textContent = last == null ? 'ยังไม่เคยสำรอง' : days === 0 ? 'ล่าสุดวันนี้' : `ล่าสุด ${days} วันที่แล้ว`;
@@ -1176,7 +1236,7 @@ $('importInput').addEventListener('change', async (ev) => {
 });
 
 // ---------- App update: clear cached files only (the data is in the cloud) ----------
-const APP_VERSION = 14; // keep in step with CACHE in sw.js
+const APP_VERSION = 15; // keep in step with CACHE in sw.js
 $('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
 $('refreshAppBtn').addEventListener('click', async () => {
   toast('กำลังล้างแคช…');

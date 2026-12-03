@@ -80,6 +80,20 @@
         async photoRemove(id) { const u = await check(); const m = load(tkey(u, 'photos'), {}); delete m[id]; save(tkey(u, 'photos'), m); },
       };
     })(),
+    // Sprint 4 AI. localStorage 'fake.ai' picks the answer: ok (default), not_food, unsure, busy, not_configured.
+    async aiUsage() { await delay(); if (offline()) return { error: 'offline' }; return { used: Number(LS.getItem('fake.aiUsed') || 0), limit: 20 }; },
+    async aiEstimate(blob, kind = 'meal') {
+      await delay(); if (offline()) return { error: 'offline' };
+      mail('ai', kind); // records each call
+      const used = Number(LS.getItem('fake.aiUsed') || 0), limit = 20;
+      if (used >= limit) return { error: 'quota', used, limit };
+      const mode = LS.getItem('fake.ai') || 'ok';
+      if (mode !== 'ok') return { error: mode === 'busy' ? 'ai_busy' : mode, used, limit };
+      LS.setItem('fake.aiUsed', String(used + 1));
+      return { used: used + 1, limit, result: kind === 'label'
+        ? { name: 'เวเฟอร์ช็อกโกแลต', portion: '1 ซอง (30 g)', kcal: 160, protein: 2, carbs: 19, fat: 8.5, confidence: 'high' }
+        : { name: 'ผัดกะเพราหมูสับไข่ดาว', portion: 'ประมาณ 1 จาน', kcal: 650, protein: 28, carbs: 70, fat: 28, confidence: 'medium' } };
+    },
     // test helpers
     _confirm(email) { const all = users(); const u = all.find((x) => x.email === email); if (u) u.confirmed = true; save('fake.users', all); },
   };

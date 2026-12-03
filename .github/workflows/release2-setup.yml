@@ -41,6 +41,23 @@ jobs:
             echo "- SQL ok: $f" >> /tmp/report.txt
           done
 
+      - name: Gemini key for the AI function (server secret only)
+        env:
+          SUPABASE_ACCESS_TOKEN: '${{ secrets.SUPABASE_ACCESS_TOKEN }}'
+          GEMINI_API_KEY: '${{ secrets.GEMINI_API_KEY }}'
+        run: |
+          set -euo pipefail
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "- Gemini key: not set yet (add GitHub secret GEMINI_API_KEY)" >> /tmp/report.txt; exit 0
+          fi
+          body=$(jq -n --arg v "$GEMINI_API_KEY" '[{name: "GEMINI_API_KEY", value: $v}]')
+          code=$(curl -sS -o /tmp/s.json -w '%{http_code}' -X POST \
+            "https://api.supabase.com/v1/projects/$SUPABASE_REF/secrets" \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H 'Content-Type: application/json' -d "$body")
+          echo "HTTP $code"
+          if [ "$code" -lt 300 ]; then echo "- Gemini key: saved as server secret" >> /tmp/report.txt
+          else echo "- Gemini key: could not be saved (HTTP $code)" >> /tmp/report.txt; exit 1; fi
+
       - name: Supabase edge functions
         env: { SUPABASE_ACCESS_TOKEN: '${{ secrets.SUPABASE_ACCESS_TOKEN }}' }
         run: |
