@@ -69,7 +69,19 @@
       <p class="errmsg" id="newPassErr" hidden></p>
       <button type="submit" class="btn primary block">บันทึกรหัสใหม่</button>
     </form>
+
+    <!-- C3 First login: bring Release 1 data in (Sprint 3) -->
+    <div class="auth" id="welcome" hidden>
+      <p class="big" aria-hidden="true">☁️</p>
+      <h1>ยินดีต้อนรับ <span id="welcomeName"></span></h1>
+      <p class="sub">บัญชีของคุณยังว่าง มีไฟล์สำรองจากแอปเดิมไหม?</p>
+      <label class="btn primary block">นำเข้าจากไฟล์สำรอง<input type="file" id="welcomeImport" accept="application/json,.json" hidden></label>
+      <button type="button" class="btn block" id="welcomeSkip">เริ่มใหม่ ไม่มีข้อมูลเดิม</button>
+      <p class="errmsg" id="welcomeErr" hidden></p>
+      <p class="hint center">นำเข้า: รายการอาหาร, อาหารของฉัน, รูป, แผน, เป้าหมาย<br>ทำทีหลังได้ใน ตั้งค่า → ข้อมูล → กู้คืนข้อมูล</p>
+    </div>
   </section>
+  <div class="offline-bar" id="offlineBar" hidden>ไม่มีอินเทอร์เน็ต · ดูได้แต่ยังบันทึกไม่ได้</div>
   <!-- S1 Today -->
   <section class="view" id="view-today">
     <header class="topbar">
@@ -150,14 +162,13 @@
         <button class="list-row link" id="exportBtn">สำรองข้อมูล<span class="unit" id="lastBackup"></span></button>
         <label class="list-row link">กู้คืนข้อมูล<span class="unit">เลือกไฟล์ ›</span><input type="file" id="importInput" accept="application/json,.json" hidden></label>
       </div>
-      <p class="hint warn" id="backupWarn" hidden>ยังไม่ได้สำรองข้อมูลเกิน 14 วัน iPhone อาจล้างข้อมูลเว็บที่ไม่ได้ใช้นาน แนะนำให้สำรองไว้</p>
-      <p class="hint">ข้อมูลทั้งหมดเก็บไว้ในเครื่องนี้เท่านั้น</p>
+      <p class="hint">ข้อมูลเก็บไว้บนคลาวด์ในบัญชีของคุณ เข้าสู่ระบบเครื่องไหนก็เห็นข้อมูลเดียวกัน · สำรองเป็นไฟล์เก็บไว้ได้ตามต้องการ</p>
 
       <p class="group-label">แอป</p>
       <div class="card list">
         <button class="list-row link" id="refreshAppBtn">ล้างแคช และโหลดแอปใหม่<span class="unit" id="appVersion"></span></button>
       </div>
-      <p class="hint">ใช้เมื่อแอปยังเป็นเวอร์ชันเก่า ข้อมูลอาหาร เป้าหมาย และรูปไม่หาย</p>
+      <p class="hint">ใช้เมื่อแอปยังเป็นเวอร์ชันเก่า ข้อมูลอาหาร เป้าหมาย และรูปอยู่บนคลาวด์ ไม่หาย</p>
     </div>
   </section>
 
@@ -324,6 +335,7 @@
   </dialog>
 
   <div class="toast" id="toast" hidden></div>
+  <div class="saving-note" id="savingNote" hidden>กำลังบันทึก…</div>
 
   <script src="vendor/supabase.min.js"></script>
   <script src="backend.js"></script>

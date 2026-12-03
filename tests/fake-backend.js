@@ -8,6 +8,8 @@
   if (!LS.getItem('fake.users')) {
     save('fake.users', [{ id: 'u-ning', name: 'ning', email: 'ning@example.com', password: 'password1', confirmed: true }]);
     if (LS.getItem('fake.loggedOut') !== '1') save('fake.session', 'u-ning');
+    // ning has already passed the first-login screen (C3) unless a test asks for it.
+    if (LS.getItem('fake.newAccount') !== '1') save('fake.data.u-ning.settings', { welcomeDone: { key: 'welcomeDone', value: true } });
   }
   const users = () => load('fake.users', []);
   const pub = (u) => (u ? { id: u.id, email: u.email, name: u.name } : null);
@@ -60,6 +62,24 @@
       return { ok: true };
     },
     async signOut() { LS.removeItem('fake.session'); },
+    // Sprint 3 data, kept per user in localStorage. 'fake.offline' makes every call fail like no internet.
+    data: (() => {
+      const me = () => { const id = load('fake.session', null); if (!id) throw Object.assign(new Error('signed out'), { code: 'unknown' }); return id; };
+      const check = async () => { await delay(); if (offline()) throw Object.assign(new Error('Failed to fetch'), { code: 'offline' }); return me(); };
+      const tkey = (u, t) => `fake.data.${u}.${t}`;
+      const toUrl = (blob) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+      return {
+        async load(t) { const u = await check(); return Object.values(load(tkey(u, t), {})); },
+        async save(t, id, v) { const u = await check(); const m = load(tkey(u, t), {}); m[id] = v; save(tkey(u, t), m); },
+        async saveMany(t, items) { const u = await check(); const m = load(tkey(u, t), {}); for (const x of items) m[x.id] = x.value; save(tkey(u, t), m); },
+        async remove(t, id) { const u = await check(); const m = load(tkey(u, t), {}); delete m[id]; save(tkey(u, t), m); },
+        async clear(t) { const u = await check(); save(tkey(u, t), {}); },
+        async photoIds() { const u = await check(); return Object.keys(load(tkey(u, 'photos'), {})); },
+        async photoGet(id) { const u = await check(); const url = load(tkey(u, 'photos'), {})[id]; return url ? (await fetch(url)).blob() : null; },
+        async photoPut(id, blob) { const u = await check(); const url = await toUrl(blob); const m = load(tkey(u, 'photos'), {}); m[id] = url; save(tkey(u, 'photos'), m); },
+        async photoRemove(id) { const u = await check(); const m = load(tkey(u, 'photos'), {}); delete m[id]; save(tkey(u, 'photos'), m); },
+      };
+    })(),
     // test helpers
     _confirm(email) { const all = users(); const u = all.find((x) => x.email === email); if (u) u.confirmed = true; save('fake.users', all); },
   };

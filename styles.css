@@ -248,3 +248,11 @@ body.signed-out .tabbar, body.signed-out .fab, body.signed-out .view { display: 
 .avatar { width: 44px; height: 44px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px; flex: none; }
 .acct small { display: block; color: var(--muted); font-size: 13px; }
 .list-row.danger-text { color: var(--over); }
+
+/* Release 2, Sprint 3: cloud saving (C2) */
+.offline-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 20; background: #DC2626; color: #fff; text-align: center;
+  font-size: 13px; font-weight: 600; padding: calc(env(safe-area-inset-top) + 6px) 12px 6px; }
+.saving-note { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 10px); transform: translateX(-50%); z-index: 19;
+  background: var(--text); color: var(--bg); font-size: 13px; padding: 6px 12px; border-radius: 999px; opacity: .85; }
+#welcome label.btn { display: flex; justify-content: center; align-items: center; cursor: pointer; }
+.disabled { opacity: .5; pointer-events: none; }

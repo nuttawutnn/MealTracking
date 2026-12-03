@@ -9,7 +9,6 @@ const MACROS = [
   { key: 'carbs', label: 'คาร์บ', color: 'var(--carbs)' },
   { key: 'fat', label: 'ไขมัน', color: 'var(--fat)' },
 ];
-const BACKUP_WARN_DAYS = 14;
 
 const $ = (id) => document.getElementById(id);
 const dialog = $('entryDialog');
@@ -52,10 +51,31 @@ function status(eaten, target) {
   const r = eaten / target;
   return r > 1.05 ? 'over' : r >= 0.9 ? 'warn' : 'good';
 }
-function toast(msg) {
+function toast(msg, ms = 2500) {
   const t = $('toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), 2500);
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), ms);
 }
+// ---------- C2 Cloud saving and no internet (Release 2) ----------
+const saveErrMsg = (err) => (err && err.code === 'offline') || !navigator.onLine
+  ? 'บันทึกไม่สำเร็จ ไม่มีอินเทอร์เน็ต ลองใหม่อีกครั้ง' : 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง';
+DB.onSaving = (on) => { $('savingNote').hidden = !on; };
+DB.onSaveFailed = (err) => { err.shown = true; toast(saveErrMsg(err), 4000); };
+window.addEventListener('unhandledrejection', (ev) => {
+  const err = ev.reason;
+  if (!err || !err.code) return;
+  ev.preventDefault(); // expected cloud problem: the person gets a message instead of a console error
+  if (err.shown) return;
+  err.shown = true;
+  toast(err.code === 'offline' ? 'โหลดข้อมูลไม่สำเร็จ ไม่มีอินเทอร์เน็ต' : 'โหลดข้อมูลไม่สำเร็จ ลองใหม่อีกครั้ง', 4000);
+});
+function paintOnline() { $('offlineBar').hidden = navigator.onLine; }
+window.addEventListener('offline', paintOnline);
+window.addEventListener('online', () => {
+  paintOnline();
+  const on = document.querySelector('.tab.on');
+  if (on && !document.body.classList.contains('signed-out')) showView(on.dataset.view); // load what failed before
+});
+paintOnline();
 // ---------- Targets ----------
 // Default targets are periods with a start date ("from"); a day uses the latest
 // period that started on or before it. A one-day special target overrides that.
@@ -213,7 +233,7 @@ dtForm.addEventListener('submit', async (ev) => {
     toast('ตั้งเป้าหมายเฉพาะวันนี้แล้ว');
     renderToday();
   } catch (err) {
-    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+    toast(saveErrMsg(err));
   }
 });
 $('dayTargetReset').addEventListener('click', async () => {
@@ -557,8 +577,8 @@ form.addEventListener('submit', async (ev) => {
   try {
     await saveEntry();
   } catch (err) {
-    console.error(err);
-    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+    if (!err.code) console.error(err);
+    toast(saveErrMsg(err));
   } finally {
     btn.disabled = false;
   }
@@ -998,11 +1018,6 @@ async function renderSettings() {
   $('lastBackup').textContent = last == null ? 'ยังไม่เคยสำรอง' : days === 0 ? 'ล่าสุดวันนี้' : `ล่าสุด ${days} วันที่แล้ว`;
   const foodsN = (await DB.all('foods')).length;
   $('foodsCount').textContent = foodsN ? `${foodsN} รายการ ›` : '›';
-  const hasData = (await DB.all('entries')).length > 0;
-  const warn = $('backupWarn');
-  warn.hidden = !(hasData && (last == null || days > BACKUP_WARN_DAYS));
-  warn.textContent = (last == null ? 'ยังไม่เคยสำรองข้อมูล' : `ไม่ได้สำรองข้อมูลมา ${days} วัน`) +
-    ' iPhone อาจล้างข้อมูลเว็บที่ไม่ได้ใช้นาน แนะนำให้สำรองไว้';
 }
 function fillTargetForm(p, from) {
   tForm.from.value = from;
@@ -1061,7 +1076,7 @@ $('saveTargets').addEventListener('click', async () => {
     toast(t.from === EARLIEST ? 'บันทึกเป้าหมายแล้ว' : `บันทึกเป้าหมาย${fromLabel(t.from)}แล้ว`);
     renderSettings();
   } catch (err) {
-    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+    toast(saveErrMsg(err));
   }
 });
 
@@ -1104,18 +1119,45 @@ $('exportBtn').addEventListener('click', async () => {
   }
 });
 
+// Read a backup file (Release 1 or 2). Returns the data, or null after telling the person.
+async function readBackupFile(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (!Array.isArray(data.entries)) throw new Error('bad file');
+    return data;
+  } catch {
+    toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของแอป');
+    return null;
+  }
+}
+// Add a backup to this account. Same ids are overwritten, so importing twice makes no duplicates.
+async function importBackup(data, mode = 'merge') {
+  let count = 0;
+  for (const s of DB.STORES) {
+    if (!Array.isArray(data[s])) continue;
+    if (mode === 'replace') await DB.clear(s);
+    const rows = [];
+    for (const row of data[s]) {
+      if (s === 'photos' && typeof row.image === 'string') {
+        const blob = await dataUrlToBlob(row.image);
+        row.data = await blob.arrayBuffer(); row.type = blob.type || 'image/jpeg';
+        delete row.image;
+      }
+      if (s === 'entries' && row.portion == null) row.portion = 1;
+      if (s === 'settings' && row.key === 'lastBackupAt') continue;
+      rows.push(row);
+    }
+    if (rows.length) await DB.putMany(s, rows);
+    if (s === 'entries') count = rows.length;
+  }
+  return count;
+}
 $('importInput').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
   ev.target.value = '';
   if (!file) return;
-  let data;
-  try {
-    data = JSON.parse(await file.text());
-    if (!Array.isArray(data.entries)) throw new Error('bad file');
-  } catch {
-    toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของแอป');
-    return;
-  }
+  const data = await readBackupFile(file);
+  if (!data) return;
   const rd = $('restoreDialog');
   $('restoreInfo').textContent = `พบ ${data.entries.length} รายการอาหาร` + (data.exportedAt ? ` · สำรองเมื่อ ${new Date(data.exportedAt).toLocaleDateString('th-TH')}` : '');
   rd.returnValue = '';
@@ -1123,30 +1165,18 @@ $('importInput').addEventListener('change', async (ev) => {
   rd.addEventListener('close', async () => {
     const mode = rd.returnValue;
     if (mode !== 'merge' && mode !== 'replace') return;
-    if (mode === 'replace' && !confirm('ข้อมูลเดิมในเครื่องจะถูกลบทั้งหมด ยืนยัน?')) return;
-    let count = 0;
-    for (const s of DB.STORES) {
-      if (!Array.isArray(data[s])) continue;
-      if (mode === 'replace') await DB.clear(s);
-      for (const row of data[s]) {
-        if (s === 'photos' && typeof row.image === 'string') {
-          const blob = await dataUrlToBlob(row.image);
-          row.data = await blob.arrayBuffer(); row.type = blob.type || 'image/jpeg';
-          delete row.image;
-        }
-        if (s === 'entries' && row.portion == null) row.portion = 1;
-        if (s === 'settings' && row.key === 'lastBackupAt') continue;
-        await DB.put(s, row);
-        if (s === 'entries') count++;
-      }
+    if (mode === 'replace' && !confirm('ข้อมูลเดิมในบัญชีนี้จะถูกลบทั้งหมด ยืนยัน?')) return;
+    try {
+      toast(`กู้คืน ${await importBackup(data, mode)} รายการแล้ว`);
+    } catch (err) {
+      if (!err.shown) toast(saveErrMsg(err));
     }
-    toast(`กู้คืน ${count} รายการแล้ว`);
     renderSettings();
   }, { once: true });
 });
 
-// ---------- App update: clear cached files only (IndexedDB data is kept) ----------
-const APP_VERSION = 13; // keep in step with CACHE in sw.js
+// ---------- App update: clear cached files only (the data is in the cloud) ----------
+const APP_VERSION = 14; // keep in step with CACHE in sw.js
 $('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
 $('refreshAppBtn').addEventListener('click', async () => {
   toast('กำลังล้างแคช…');

@@ -76,5 +76,70 @@ const Backend = window.FakeBackend || (() => {
     async signOut() {
       await sb.auth.signOut();
     },
+
+    // ---------- Sprint 3: the person's data (tables entries, foods, plans, settings + photos bucket) ----------
+    // Every call throws an Error with .code ('offline' or 'unknown') when it fails.
+    data: (() => {
+      const PAGE = 1000;
+      const fail = (err) => Object.assign(new Error(err.message || 'save failed'), { code: code(err) });
+      async function me() {
+        const { data } = await sb.auth.getSession();
+        if (!data.session) throw Object.assign(new Error('signed out'), { code: 'unknown' });
+        return data.session.user.id;
+      }
+      const row = (user_id, id, value) => ({ user_id, id, data: value, updated_at: new Date().toISOString() });
+      return {
+        async load(table) {
+          const out = [];
+          for (let from = 0; ; from += PAGE) {
+            const { data, error } = await sb.from(table).select('id,data').order('id').range(from, from + PAGE - 1);
+            if (error) throw fail(error);
+            out.push(...data.map((r) => r.data));
+            if (data.length < PAGE) return out;
+          }
+        },
+        async save(table, id, value) {
+          const { error } = await sb.from(table).upsert(row(await me(), id, value), { onConflict: 'user_id,id' });
+          if (error) throw fail(error);
+        },
+        async saveMany(table, items) { // items: [{ id, value }]
+          const user = await me();
+          for (let i = 0; i < items.length; i += 200) {
+            const { error } = await sb.from(table).upsert(items.slice(i, i + 200).map((x) => row(user, x.id, x.value)), { onConflict: 'user_id,id' });
+            if (error) throw fail(error);
+          }
+        },
+        async remove(table, id) {
+          const { error } = await sb.from(table).delete().eq('id', id);
+          if (error) throw fail(error);
+        },
+        async clear(table) {
+          const { error } = await sb.from(table).delete().eq('user_id', await me());
+          if (error) throw fail(error);
+        },
+        async photoIds() {
+          const user = await me(), ids = [];
+          for (let offset = 0; ; offset += PAGE) {
+            const { data, error } = await sb.storage.from('photos').list(user, { limit: PAGE, offset });
+            if (error) throw fail(error);
+            ids.push(...data.map((f) => f.name));
+            if (data.length < PAGE) return ids;
+          }
+        },
+        async photoGet(id) { // Blob, or null if there is no such photo
+          const { data, error } = await sb.storage.from('photos').download(`${await me()}/${id}`);
+          if (error) { if (!navigator.onLine) throw fail(error); return null; }
+          return data;
+        },
+        async photoPut(id, blob) {
+          const { error } = await sb.storage.from('photos').upload(`${await me()}/${id}`, blob, { upsert: true, contentType: blob.type || 'image/jpeg' });
+          if (error) throw fail(error);
+        },
+        async photoRemove(id) {
+          const { error } = await sb.storage.from('photos').remove([`${await me()}/${id}`]);
+          if (error) throw fail(error);
+        },
+      };
+    })(),
   };
 })();

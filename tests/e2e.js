@@ -410,6 +410,30 @@ async function register(p, { name, email, password = 'abcdefgh', password2 }) {
 const inApp = async (p) => (await p.isVisible('#view-today')) && (await p.isVisible('.tabbar'));
 const onLogin = async (p) => (await p.isVisible('#loginForm')) && !(await p.isVisible('.tabbar'));
 const LOGGED_OUT = { loggedOut: true };
+// Release 2 Sprint 3: no internet = browser offline + the fake cloud refusing calls.
+async function offline(p, on) {
+  await p.evaluate((x) => (x ? localStorage.setItem('fake.offline', '1') : localStorage.removeItem('fake.offline')), on);
+  await p.context().setOffline(on);
+}
+// A Release 1 backup file: 2 entries (one with a photo), 1 food, 1 plan item, a target.
+function r1Backup() {
+  const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+  return Buffer.from(JSON.stringify({ app: 'meal-tracking', version: 2, exportedAt: '2026-12-01T10:00:00Z',
+    entries: [
+      { id: 'r1-a', date: today, time: '08:00', meal: 'breakfast', name: 'โจ๊กหมู', kcal: 300, protein: 15, carbs: 45, fat: 6, photoId: 'ph1' },
+      { id: 'r1-b', date: today, time: '12:30', meal: 'lunch', name: 'ข้าวผัด', portion: 1, kcal: 600, protein: 20, carbs: 80, fat: 20 }],
+    foods: [{ id: 'fd1', name: 'โจ๊กหมู', nameLower: 'โจ๊กหมู', kcal: 300, protein: 15, carbs: 45, fat: 6, favourite: 1, useCount: 3 }],
+    photos: [{ id: 'ph1', image: 'data:image/png;base64,' + PHOTO.toString('base64'), createdAt: 1 }],
+    plans: [{ id: 'pl1', date: today, meal: 'dinner', name: 'สลัด', portion: 1, kcal: 250, protein: 10, carbs: 20, fat: 12, done: false, order: 1 }],
+    settings: [{ key: 'targetPeriods', value: [{ from: '2026-11-01', kcal: 1800, protein: 110, carbs: 220, fat: 60 }] }, { key: 'lastBackupAt', value: 1 }],
+  }));
+}
+const cloudCount = (p, uid, t) => p.evaluate(([u, x]) => Object.keys(JSON.parse(localStorage.getItem(`fake.data.${u}.${x}`) || '{}')).length, [uid, t]);
+// A confirmed account with nothing in it yet; logs in and lands on C3.
+async function newAccount(p, name = 'Mew') {
+  await addFakeUser(p, { id: 'u-new', name, email: `${name.toLowerCase()}@example.com`, password: 'abcdefgh', confirmed: true });
+  await login(p, name, 'abcdefgh'); await wait(p, 200);
+}
 
 T('UT-37', '+', 'A1 Login', 'Log in with display name', 'Today opens; Settings → บัญชี shows ning and the email', async (p) => {
   const before = await onLogin(p);
@@ -528,6 +552,77 @@ T('UT-51', '−', 'A2 Register', 'No internet while registering', '"ไม่ม
   return msg.includes('อินเทอร์เน็ต') && (await fakeUsers(p)).length === 1 && msg;
 }, LOGGED_OUT);
 
+// ---------- Release 2, Sprint 3: cloud data (C1–C3) ----------
+T('UT-52', '+', 'C3 First login', 'A new, empty account is offered the import once; "Start fresh" opens Today', 'Welcome shows with the person\'s name; after Start fresh and a reload it does not show again', async (p) => {
+  await newAccount(p);
+  const w = await p.isVisible('#welcome'); const hi = await text(p, '#welcome h1'); const tabs = await p.isVisible('.tabbar');
+  await p.click('#welcomeSkip'); await wait(p, 300); const a = await inApp(p);
+  await p.reload(); await wait(p, 500);
+  return w && hi.includes('Mew') && !tabs && a && await inApp(p) && !(await p.isVisible('#welcome')) && `"${hi}" → Today; not shown after reload`;
+}, LOGGED_OUT);
+T('UT-53', '+', 'C3 First login', 'Import a Release 1 backup on first login', 'Today shows the 2 entries, the photo and the target; My foods, Plan and targets come too', async (p) => {
+  await newAccount(p);
+  await p.setInputFiles('#welcomeImport', { name: 'backup.json', mimeType: 'application/json', buffer: r1Backup() }); await wait(p, 1200);
+  const t = await text(p, '#toast'); const a = await inApp(p);
+  const meals = await text(p, '#meals'); const thumb = await p.isVisible('img.thumb'); const ring = await text(p, '.ring');
+  const n = await Promise.all(['entries', 'foods', 'photos', 'plans'].map((x) => cloudCount(p, 'u-new', x)));
+  const lastBackup = await p.evaluate(() => DB.getSetting('lastBackupAt'));
+  return a && t.includes('นำเข้า 2') && meals.includes('โจ๊กหมู') && meals.includes('ข้าวผัด') && thumb && ring.includes('1,800')
+    && n.join() === '2,1,1,1' && lastBackup == null && `${t}; cloud rows entries/foods/photos/plans = ${n.join('/')}`;
+}, LOGGED_OUT);
+T('UT-54', '+', 'C1 Settings', 'Importing the same backup again (merge) makes no duplicates', 'Still 2 entries, 1 food, 1 photo, 1 plan item', async (p) => {
+  await newAccount(p);
+  await p.setInputFiles('#welcomeImport', { name: 'backup.json', mimeType: 'application/json', buffer: r1Backup() }); await wait(p, 1200);
+  await tab(p, 'settings');
+  await p.setInputFiles('#importInput', { name: 'backup.json', mimeType: 'application/json', buffer: r1Backup() }); await wait(p, 300);
+  await p.click('#restoreDialog button[value=merge]'); await wait(p, 1200);
+  const n = await Promise.all(['entries', 'foods', 'photos', 'plans'].map((x) => cloudCount(p, 'u-new', x)));
+  return n.join() === '2,1,1,1' && `after 2 imports: ${n.join('/')}`;
+}, LOGGED_OUT);
+T('UT-55', '−', 'C3 First login', 'Choose a file that is not a backup', '"ไม่ใช่ไฟล์สำรอง" message, still on the welcome screen, nothing saved', async (p) => {
+  await newAccount(p);
+  await p.setInputFiles('#welcomeImport', { name: 'notes.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":1}') }); await wait(p, 400);
+  const t = await text(p, '#toast');
+  return t.includes('ไม่ใช่ไฟล์สำรอง') && await p.isVisible('#welcome') && (await cloudCount(p, 'u-new', 'entries')) === 0 && t;
+}, LOGGED_OUT);
+T('UT-56', '−', 'C3 First login', 'Import with no internet', 'Message says no internet and that importing again is safe; still on welcome; nothing saved', async (p) => {
+  await newAccount(p);
+  await offline(p, true);
+  await p.setInputFiles('#welcomeImport', { name: 'backup.json', mimeType: 'application/json', buffer: r1Backup() }); await wait(p, 800);
+  const m = await text(p, '#welcomeErr'); const bar = await p.isVisible('#offlineBar');
+  await offline(p, false);
+  return bar && m.includes('ไม่มีอินเทอร์เน็ต') && await p.isVisible('#welcome') && (await cloudCount(p, 'u-new', 'entries')) === 0 && m;
+}, LOGGED_OUT);
+T('UT-57', '+', 'C3 First login', 'An account that already has data goes straight to Today', 'No welcome screen', async (p) => {
+  await p.evaluate(() => localStorage.setItem('fake.data.u-ning.entries', JSON.stringify({ x: { id: 'x', date: '2026-11-01', meal: 'lunch', name: 'x', kcal: 1 } })));
+  await login(p, 'ning'); await wait(p, 300);
+  return await inApp(p) && !(await p.isVisible('#welcome')) && 'Today';
+}, { loggedOut: true });
+T('UT-58', '−', 'C2 No internet', 'Save a food with no internet', 'Red bar shows; "บันทึกไม่สำเร็จ ไม่มีอินเทอร์เน็ต" message; sheet stays open; nothing saved; Today still shows earlier food', async (p) => {
+  await addFood(p, { name: 'ก่อนเน็ตหลุด', kcal: 100 });
+  await offline(p, true); await wait(p, 200);
+  const bar = await text(p, '#offlineBar');
+  await p.click('#addBtn'); await wait(p);
+  await p.fill('#entryForm [name=name]', 'ตอนเน็ตหลุด'); await p.fill('#entryForm [name=kcal]', '200'); await p.click('#entryForm button[type=submit]'); await wait(p, 600);
+  const t = await text(p, '#toast'); const open = await p.evaluate(() => document.getElementById('entryDialog').open);
+  await p.click('#cancelBtn'); await wait(p);
+  const meals = await text(p, '#meals'); const n = await cloudCount(p, 'u-ning', 'entries');
+  await offline(p, false);
+  return bar.includes('ไม่มีอินเทอร์เน็ต') && t.includes('บันทึกไม่สำเร็จ') && t.includes('อินเทอร์เน็ต') && open && meals.includes('ก่อนเน็ตหลุด') && !meals.includes('ตอนเน็ตหลุด') && n === 1
+    && `bar "${bar}", toast "${t}"`;
+});
+T('UT-59', '+', 'C2 No internet', 'Internet comes back: the bar goes and saving works', 'Bar hidden; the food saves and shows on Today', async (p) => {
+  await offline(p, true); await wait(p, 200); const a = await p.isVisible('#offlineBar');
+  await offline(p, false); await wait(p, 300); const b = await p.isVisible('#offlineBar');
+  await addFood(p, { name: 'เน็ตกลับมา', kcal: 120 });
+  return a && !b && (await text(p, '#meals')).includes('เน็ตกลับมา') && (await cloudCount(p, 'u-ning', 'entries')) === 1 && 'bar on → off; saved';
+});
+T('UT-60', '+', 'C1 Settings', 'Settings no longer shows the 14-day backup warning and says data is in the cloud', 'No warning; cloud note shown', async (p) => {
+  await addFood(p, { name: 'x', kcal: 1 });
+  await tab(p, 'settings'); const body = await text(p, '#view-settings');
+  return !body.includes('14 วัน') && !body.includes('iPhone อาจล้าง') && body.includes('คลาวด์') && 'cloud note, no warning';
+});
+
 // =====================================================================
 // SYSTEM INTEGRATION TESTING: screens working together, data flowing between them
 // =====================================================================
@@ -645,7 +740,9 @@ T('SIT-11', '+', 'S8 ↔ all', 'Back up, wipe, restore (replace): every screen s
   const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#exportBtn')]);
   const file = await dl.path(); const buf = fs.readFileSync(file);
   await p.evaluate(async () => { for (const s of DB.STORES) await DB.clear(s); });
-  await p.reload(); await wait(p); const wiped = await text(p, '#meals');
+  await p.reload(); await wait(p);
+  if (await p.isVisible('#welcome')) { await p.click('#welcomeSkip'); await wait(p, 300); } // an emptied account is offered the import (C3)
+  const wiped = await text(p, '#meals');
   await tab(p, 'settings');
   await p.setInputFiles('#importInput', { name: 'backup.json', mimeType: 'application/json', buffer: buf }); await wait(p, 300);
   await p.click('#restoreDialog button[value=replace]'); await wait(p, 800);
@@ -701,26 +798,25 @@ T('SIT-16', '−', 'S8 ↔ all', 'A bad restore file leaves every screen unchang
   const counts = await p.evaluate(async () => [(await DB.all('entries')).length, (await DB.all('foods')).length, (await DB.all('plans')).length]);
   return t.includes('ไม่ใช่ไฟล์สำรอง') && meals.includes('ผัดซีอิ๊ว') && meals.includes('ต้มจืด') && ring.includes('600') && counts.join() === '1,1,1' && `${t}; data unchanged`;
 });
-T('SIT-17', '+', 'Offline (service worker)', 'After the first visit the app opens and saves with no internet', 'Offline reload shows Today; a food can be logged and appears in Summary', async (p) => {
-  await seedTarget(p);
+T('SIT-17', '−', 'C2 + service worker', 'Opening the app with no internet, then the internet comes back', 'App opens with the red no-internet bar and a load message; when back online the bar goes and the saved food appears', async (p) => {
+  await seedTarget(p); await addFood(p, { name: 'ข้าวมันไก่', kcal: 550 });
   await p.waitForFunction(async () => !!(await navigator.serviceWorker.ready).active, null, { timeout: 10000 });
   await p.reload(); await wait(p, 600);
-  await p.context().setOffline(true);
-  await p.reload(); await wait(p, 600);
-  const title = await text(p, '#dayTitle');
-  await addFood(p, { name: 'ออฟไลน์', kcal: 321 });
-  await tab(p, 'summary'); const aria = await p.getAttribute('.week-chart', 'aria-label');
-  await p.context().setOffline(false);
-  return title === 'วันนี้' && aria.includes('321 kcal') && `offline: ${title}, logged 321 kcal, Summary updated`;
+  await offline(p, true);
+  await p.reload(); await wait(p, 800);
+  const bar = await p.isVisible('#offlineBar'); const msg = await text(p, '#toast'); const title = await text(p, '#dayTitle');
+  await offline(p, false); await wait(p, 800);
+  const meals = await text(p, '#meals');
+  return bar && msg.includes('อินเทอร์เน็ต') && title === 'วันนี้' && !(await p.isVisible('#offlineBar')) && meals.includes('ข้าวมันไก่')
+    && `offline: bar + "${msg}"; online: ข้าวมันไก่ shown`;
 }, { sw: true });
-
-// ---------- run ----------
 T('SIT-18', '+', 'Accounts end to end', 'Register → confirm email → log in by name → use app → log out → log in by email', 'Each step lands on the right screen; the food logged is still there after logging back in', async (p) => {
   await register(p, { name: 'Ploy', email: 'ploy@example.com' });
   const a = await p.isVisible('#checkEmail');
   await p.click('#checkEmail .back-login'); await login(p, 'ploy', 'abcdefgh'); const b = await text(p, '#loginErr');
   await p.evaluate(() => FakeBackend._confirm('ploy@example.com'));
-  await login(p, 'ploy', 'abcdefgh'); const c = await inApp(p);
+  await login(p, 'ploy', 'abcdefgh'); const w = await p.isVisible('#welcome');
+  await p.click('#welcomeSkip'); await wait(p, 300); const c = w && await inApp(p);
   await addFood(p, { name: 'ส้มตำ', kcal: 200 });
   await tab(p, 'settings'); const acct = await text(p, '.acct'); await p.click('#logoutBtn'); await wait(p, 200);
   await login(p, 'ploy@example.com', 'abcdefgh'); await tab(p, 'today');
@@ -733,6 +829,27 @@ T('SIT-19', '+', 'Accounts end to end', 'Login is remembered', 'After a reload t
   return a && await inApp(p) && !(await p.isVisible('#loginForm')) && 'reload → Today';
 }, { loggedOut: true });
 
+T('SIT-20', '+', 'Accounts + cloud data', 'Each person sees only their own data', 'Ploy does not see ning\'s food; after switching back ning sees it again', async (p) => {
+  await login(p, 'ning'); await addFood(p, { name: 'ของนิ้ง', kcal: 400 });
+  await addFakeUser(p, { id: 'u-ploy', name: 'Ploy', email: 'ploy@example.com', password: 'abcdefgh', confirmed: true });
+  await tab(p, 'settings'); await p.click('#logoutBtn'); await wait(p, 200);
+  await login(p, 'Ploy', 'abcdefgh'); await p.click('#welcomeSkip'); await wait(p, 300);
+  const ploy = await text(p, '#meals');
+  await addFood(p, { name: 'ของพลอย', kcal: 200 });
+  await tab(p, 'settings'); await p.click('#logoutBtn'); await wait(p, 200);
+  await login(p, 'ning'); await wait(p, 300); const ning = await text(p, '#meals');
+  return !ploy.includes('ของนิ้ง') && ning.includes('ของนิ้ง') && !ning.includes('ของพลอย') && 'ning ↔ Ploy kept apart';
+}, { loggedOut: true });
+T('SIT-21', '+', 'Cloud data + photos', 'A food with a photo is still there after a reload (comes back from the cloud)', 'Entry and photo thumbnail show after reload; photo file is in the cloud', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.setInputFiles('#photoInput', { name: 'meal.png', mimeType: 'image/png', buffer: PHOTO }); await wait(p, 400);
+  await p.fill('#entryForm [name=name]', 'มีรูป'); await p.fill('#entryForm [name=kcal]', '300'); await p.click('#entryForm button[type=submit]'); await wait(p, 600);
+  await p.reload(); await wait(p, 600);
+  const meals = await text(p, '#meals'); const thumb = await p.isVisible('img.thumb');
+  return meals.includes('มีรูป') && thumb && (await cloudCount(p, 'u-ning', 'photos')) === 1 && 'entry + photo back after reload';
+});
+
+// ---------- run ----------
 (async () => {
   const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
   await new Promise((r) => server.listen(PORT, r));

@@ -2,7 +2,7 @@
 const Auth = (() => {
   const NAME_RE = /^[\p{L}\p{M}\p{N} _-]{2,20}$/u;
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-  const PANELS = ['loginForm', 'registerForm', 'checkEmail', 'forgotForm', 'newPassForm'];
+  const PANELS = ['loginForm', 'registerForm', 'checkEmail', 'forgotForm', 'newPassForm', 'welcome'];
   let user = null, started = false, lastEmail = '';
   const MSG = {
     offline: 'ไม่มีอินเทอร์เน็ต ลองใหม่อีกครั้ง',
@@ -17,16 +17,33 @@ const Auth = (() => {
     document.body.classList.add('signed-out');
     $('view-auth').hidden = false;
     for (const id of PANELS) $(id).hidden = id !== panel;
-    for (const id of ['loginErr', 'registerErr', 'newPassErr']) $(id).hidden = true;
+    for (const id of ['loginErr', 'registerErr', 'newPassErr', 'welcomeErr']) $(id).hidden = true;
     $('resendBtn').hidden = true;
     window.scrollTo(0, 0);
   }
-  function enterApp(u) {
+  async function enterApp(u) {
+    if (!user || !u || user.id !== u.id) DB.reset(); // never show the last person's data
     user = u;
+    renderAccount();
+    if (await isNewAccount()) { $('welcomeName').textContent = user.name || ''; show('welcome'); return; }
+    openApp();
+  }
+  function openApp() {
     document.body.classList.remove('signed-out');
     $('view-auth').hidden = true;
-    renderAccount();
     showView('today');
+  }
+  // C3: an empty account that has not chosen yet gets the import offer once.
+  async function isNewAccount() {
+    try {
+      if (await DB.getSetting('welcomeDone')) return false;
+      const lists = await Promise.all(['entries', 'foods', 'plans'].map((s) => DB.all(s)));
+      const empty = lists.every((l) => l.length === 0) && !(await DB.getSetting('targetPeriods'));
+      if (!empty) DB.setSetting('welcomeDone', true).catch(() => {});
+      return empty;
+    } catch {
+      return false; // cannot reach the cloud: open the app, it shows the no-internet bar
+    }
   }
   function renderAccount() {
     if (!user) return;
@@ -175,10 +192,42 @@ const Auth = (() => {
     enterApp(await Backend.currentUser());
   });
 
+  // ---------- C3 First login ----------
+  $('welcomeImport').addEventListener('change', async (ev) => {
+    const file = ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    const data = await readBackupFile(file);
+    if (!data) return;
+    const label = $('welcomeImport').parentElement;
+    $('welcome').querySelectorAll('button').forEach((b) => (b.disabled = true));
+    label.classList.add('disabled');
+    try {
+      const n = await importBackup(data, 'merge');
+      await DB.setSetting('welcomeDone', true);
+      openApp();
+      toast(`นำเข้า ${n} รายการแล้ว`);
+    } catch (err) {
+      setMsg('welcomeErr', `${saveErrMsg(err)} (นำเข้าซ้ำได้ ไม่เกิดข้อมูลซ้ำ)`);
+    } finally {
+      $('welcome').querySelectorAll('button').forEach((b) => (b.disabled = false));
+      label.classList.remove('disabled');
+    }
+  });
+  $('welcomeSkip').addEventListener('click', async () => {
+    try {
+      await DB.setSetting('welcomeDone', true);
+      openApp();
+    } catch (err) {
+      setMsg('welcomeErr', saveErrMsg(err));
+    }
+  });
+
   // ---------- Log out (Settings) ----------
   $('logoutBtn').addEventListener('click', async () => {
     await Backend.signOut();
     user = null;
+    DB.reset();
     show('loginForm');
   });
 
