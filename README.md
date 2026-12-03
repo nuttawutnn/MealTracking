@@ -4,7 +4,9 @@ A personal meal tracker that runs in your phone's browser. Log what you eat, wit
 
 All data stays on your device (in the browser's storage). Nothing is sent to a server and nothing costs money to run.
 
-Live app: https://nuttawutnn.github.io/MealTracking/
+Live app: https://nuttawutnn.github.io/MealTracking/ and https://nnmeal.nnpages.workers.dev (Cloudflare Workers, deployed from `main`; config in `wrangler.jsonc`, excluded files in `.assetsignore`).
+
+Release 2 (in progress on PR #15): accounts and cloud data on Supabase (`backend.js`, scripts in `supabase/`), AI nutrition estimates.
 
 Design docs (Explore phase): requirements and the signed-off design package (screens, flow, logic, UI, theme, data model) are kept in the project's Claude docs.
 
