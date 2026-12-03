@@ -19,6 +19,7 @@ Design docs (Explore phase): requirements and the signed-off design package (scr
 - Tap a food to edit or delete it
 - My foods: every food you save is remembered; search as you type and pick to fill the numbers; favourites first; manage in Settings → My foods
 - Portion size: enter values per portion and how many portions (for example 1.5)
+- Barcode scan: scan a packaged food with the iPhone camera (ZXing, bundled in `vendor/`), or type the number. The app checks My foods first (works offline), then the free Open Food Facts database, and fills the form per serving or per 100 g. Products not found can be typed in and are remembered by barcode
 - Meal photos: take or pick a photo, resized to 1080 px JPEG on the phone, shown as a thumbnail
 - Back up everything to one file (share sheet on iPhone) and restore it, merging or replacing
 - Works offline and can be added to your home screen
@@ -47,6 +48,6 @@ Built in sprints (SAP Activate "Realize" phase):
 
 1. Foundation: Thai UI, blue theme, tab bar, database v2, targets (done)
 2. My foods quick add, portion size, meal photos (done)
-3. Barcode scan with Open Food Facts
+3. Barcode scan with Open Food Facts (done)
 4. Weekly summary chart
 5. Weekly meal plan

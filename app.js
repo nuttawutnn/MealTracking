@@ -230,11 +230,14 @@ function rankFoods(foods, q) {
       || (b.lastUsed || 0) - (a.lastUsed || 0));
 }
 // Save or update the My foods item matching this name (per-portion values).
-async function rememberFood(name, per) {
+// A scanned barcode matches first, so a renamed product keeps its barcode.
+async function rememberFood(name, per, barcode = null) {
   const nameLower = norm(name);
-  const existing = (await DB.byIndex('foods', 'nameLower', nameLower))[0];
+  const existing = (barcode && (await DB.byIndex('foods', 'barcode', barcode))[0])
+    || (await DB.byIndex('foods', 'nameLower', nameLower))[0];
   const food = {
-    ...(existing || { id: uid(), favourite: 0, useCount: 0, source: 'manual', barcode: null }),
+    ...(existing || { id: uid(), favourite: 0, useCount: 0, source: barcode ? 'barcode' : 'manual', barcode: null }),
+    ...(barcode ? { barcode } : {}),
     name: name.trim(), nameLower, ...per,
     useCount: (existing ? existing.useCount || 0 : 0) + 1,
     lastUsed: Date.now(),
@@ -328,6 +331,7 @@ async function openDialog(entry) {
   editingId = entry ? entry.id : null;
   pendingPhoto = null;
   keepPhotoId = entry ? entry.photoId || null : null;
+  setScanned(null);
   $('dialogTitle').textContent = entry ? 'แก้ไขอาหาร' : 'เพิ่มอาหาร';
   $('deleteBtn').hidden = !entry;
   $('searchBox').hidden = !!entry;
@@ -363,7 +367,7 @@ $('suggestions').addEventListener('click', (ev) => {
   if (!b) return;
   if (b.dataset.new) { form.name.value = $('foodSearch').value.trim(); $('foodSearch').value = ''; renderSuggestions(); form.kcal.focus(); return; }
   const f = allFoods.find((x) => x.id === b.dataset.id);
-  if (f) fillFromFood(f);
+  if (f) { fillFromFood(f); setScanned(null); }
 });
 form.addEventListener('input', (ev) => { if (ev.target.name === 'portion' || MACRO_KEYS.includes(ev.target.name)) updateTotalLine(); });
 $('photoInput').addEventListener('change', async (ev) => {
@@ -391,7 +395,149 @@ function stepPortion(d) {
 }
 $('portionMinus').addEventListener('click', () => stepPortion(-0.5));
 $('portionPlus').addEventListener('click', () => stepPortion(0.5));
-$('scanBtn').addEventListener('click', () => toast('สแกนบาร์โค้ดจะมาในสปรินต์ 3'));
+
+// ---------- S3 Barcode scan (ZXing on the camera, Open Food Facts for product data) ----------
+let scannedBarcode = null; // barcode of the product filled into the S2 form, saved with My foods
+function setScanned(code, info) {
+  scannedBarcode = code;
+  $('scanInfo').hidden = !info;
+  $('scanInfo').textContent = info || '';
+}
+const scanDialog = $('scanDialog');
+let scanReader = null, scanBusy = false;
+let zxingLoad = null;
+function loadZXing() {
+  if (window.ZXing) return Promise.resolve();
+  if (!zxingLoad) {
+    zxingLoad = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/zxing.min.js';
+      s.onload = resolve;
+      s.onerror = () => { zxingLoad = null; reject(new Error('load')); };
+      document.head.appendChild(s);
+    });
+  }
+  return zxingLoad;
+}
+function stopCamera() {
+  if (scanReader) { try { scanReader.reset(); } catch { /* already stopped */ } scanReader = null; }
+  const v = $('scanVideo');
+  if (v.srcObject) { v.srcObject.getTracks().forEach((t) => t.stop()); v.srcObject = null; }
+}
+async function openScanner() {
+  scanBusy = false;
+  $('scanCode').value = '';
+  $('scanMsg').textContent = 'กำลังเปิดกล้อง…';
+  scanDialog.showModal();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('scanMsg').textContent = 'เปิดกล้องไม่ได้ พิมพ์เลขบาร์โค้ดด้านล่างแทน';
+    return;
+  }
+  try {
+    await loadZXing();
+    if (!scanDialog.open) return;
+    const Z = window.ZXing;
+    const hints = new Map([[Z.DecodeHintType.POSSIBLE_FORMATS,
+      [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E, Z.BarcodeFormat.CODE_128]]]);
+    scanReader = new Z.BrowserMultiFormatReader(hints, 200);
+    await scanReader.decodeFromConstraints({ video: { facingMode: 'environment' } }, $('scanVideo'), (result) => {
+      if (result && !scanBusy) lookupBarcode(result.getText());
+    });
+    if (scanDialog.open) $('scanMsg').textContent = '';
+  } catch (err) {
+    console.warn('camera', err);
+    stopCamera();
+    $('scanMsg').textContent = err && err.name === 'NotAllowedError'
+      ? 'ไม่ได้รับอนุญาตให้ใช้กล้อง พิมพ์เลขบาร์โค้ดด้านล่างแทน'
+      : 'เปิดกล้องไม่ได้ พิมพ์เลขบาร์โค้ดด้านล่างแทน';
+  }
+}
+function closeScanner() { stopCamera(); if (scanDialog.open) scanDialog.close(); }
+scanDialog.addEventListener('close', stopCamera);
+$('scanBtn').addEventListener('click', openScanner);
+$('scanCancel').addEventListener('click', closeScanner);
+$('scanForm').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const code = $('scanCode').value.replace(/\D/g, '');
+  if (code.length < 6) { toast('เลขบาร์โค้ดสั้นเกินไป'); return; }
+  lookupBarcode(code);
+});
+
+// Open Food Facts: free, no key. Values per serving when the product has them, else per 100 g/ml.
+const OFF_URL = 'https://world.openfoodfacts.org/api/v2/product/';
+async function fetchOFF(code) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(`${OFF_URL}${code}.json?fields=product_name,product_name_th,product_name_en,brands,serving_size,nutriments`, { signal: ctrl.signal });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    return data.status === 1 && data.product ? data.product : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function productToFood(p) {
+  const n = p.nutriments || {};
+  const pick = (key, unit) => {
+    const v = n[`${key}_${unit}`];
+    return v === undefined || v === '' ? null : num(v);
+  };
+  const kcalOf = (unit) => pick('energy-kcal', unit) ?? (pick('energy', unit) != null ? pick('energy', unit) / 4.184 : null);
+  const unit = kcalOf('serving') != null ? 'serving' : '100g';
+  const r1 = (v) => Math.round((v || 0) * 10) / 10;
+  const name = (p.product_name_th || p.product_name || p.product_name_en || '').trim();
+  const brand = (p.brands || '').split(',')[0].trim();
+  return {
+    name: brand && name && !name.toLowerCase().includes(brand.toLowerCase()) ? `${name} (${brand})` : name || brand,
+    kcal: r1(kcalOf(unit)), protein: r1(pick('proteins', unit)), carbs: r1(pick('carbohydrates', unit)), fat: r1(pick('fat', unit)),
+    hasNutrition: kcalOf(unit) != null,
+    basis: unit === 'serving' ? `ต่อ 1 หน่วยบริโภค${p.serving_size ? ` (${p.serving_size})` : ''}` : 'ต่อ 100 g/ml ปรับจำนวนตามที่กินจริง',
+  };
+}
+async function lookupBarcode(code) {
+  if (scanBusy) return;
+  scanBusy = true;
+  stopCamera();
+  $('scanMsg').textContent = `พบบาร์โค้ด ${code} กำลังค้นหา…`;
+  try {
+    // 1) My foods first: works offline and keeps your own edits.
+    const mine = (await DB.byIndex('foods', 'barcode', code))[0];
+    if (mine) {
+      closeScanner();
+      fillFromFood(mine);
+      setScanned(code, `จากอาหารของฉัน · บาร์โค้ด ${code}`);
+      return;
+    }
+    // 2) Open Food Facts.
+    let product = null, offline = false;
+    try { product = await fetchOFF(code); } catch (err) { console.warn('OFF', err); offline = true; }
+    closeScanner();
+    if (product) {
+      const f = productToFood(product);
+      form.name.value = f.name;
+      for (const k of MACRO_KEYS) form[k].value = f.hasNutrition ? f[k] : '';
+      form.portion.value = 1;
+      $('foodSearch').value = '';
+      renderSuggestions();
+      updateTotalLine();
+      setScanned(code, f.hasNutrition
+        ? `จาก Open Food Facts · ${f.basis} · ตรวจค่าก่อนบันทึก`
+        : 'พบชื่อสินค้าใน Open Food Facts แต่ไม่มีข้อมูลโภชนาการ กรุณากรอกจากฉลาก');
+      (f.hasNutrition ? form.portion : form.kcal).focus();
+    } else {
+      setScanned(code, offline
+        ? `ค้นหาออนไลน์ไม่ได้ (ไม่มีเน็ต?) กรอกจากฉลากได้ แอปจะจำบาร์โค้ด ${code} ไว้ให้`
+        : `ไม่พบบาร์โค้ด ${code} ใน Open Food Facts กรอกจากฉลาก แอปจะจำไว้ครั้งหน้า`);
+      form.name.focus();
+    }
+  } catch (err) {
+    console.error(err);
+    closeScanner();
+    toast('ค้นหาบาร์โค้ดไม่สำเร็จ');
+  }
+}
 
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -425,7 +571,7 @@ async function saveEntry() {
   }
   if (old && old.photoId && old.photoId !== photoId) await deletePhoto(old.photoId);
 
-  const food = await rememberFood(name, per);
+  const food = await rememberFood(name, per, scannedBarcode);
   const entry = {
     ...(old || {}),
     id: editingId || uid(),
