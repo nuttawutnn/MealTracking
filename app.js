@@ -98,6 +98,7 @@ function showView(name) {
   for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.view === name);
   if (name === 'today') renderToday();
   if (name === 'summary') renderSummary();
+  if (name === 'plan') renderPlan();
   if (name === 'settings') renderSettings();
   window.scrollTo(0, 0);
 }
@@ -109,8 +110,9 @@ async function renderToday() {
   const token = ++renderToken;
   $('dayTitle').textContent = dayTitle(currentDate);
   $('daySub').textContent = thaiDate(currentDate);
-  const [loaded, targets] = await Promise.all([DB.byIndex('entries', 'date', currentDate), targetFor(currentDate)]);
+  const [loaded, targets, dayPlans] = await Promise.all([DB.byIndex('entries', 'date', currentDate), targetFor(currentDate), DB.byIndex('plans', 'date', currentDate)]);
   if (token !== renderToken) return; // a newer render started (fast day switching)
+  const planned = dayPlans.filter((x) => !x.done).sort((a, b) => (a.order || 0) - (b.order || 0));
   const entries = loaded.sort((a, b) => a.time.localeCompare(b.time));
   const tot = entries.reduce((t, e) => ({
     kcal: t.kcal + num(e.kcal), protein: t.protein + num(e.protein), carbs: t.carbs + num(e.carbs), fat: t.fat + num(e.fat),
@@ -121,13 +123,14 @@ async function renderToday() {
   $('targetCard').innerHTML = targets ? targetCard(tot, targets) : setTargetsCard(tot, first);
 
   const container = $('meals');
-  if (!entries.length) {
+  if (!entries.length && !planned.length) {
     container.innerHTML = '<p class="empty">ยังไม่มีรายการ<br>แตะ + เพื่อบันทึกสิ่งที่กิน</p>';
     return;
   }
   container.innerHTML = MEALS.map(({ key, label }) => {
     const items = entries.filter((e) => e.meal === key);
-    if (!items.length) return '';
+    const plans = planned.filter((x) => x.meal === key);
+    if (!items.length && !plans.length) return '';
     const kcal = items.reduce((s, e) => s + num(e.kcal), 0);
     return `<section class="meal-group"><h3>${label}<small>${fmt0(kcal)} kcal</small></h3>
       ${items.map((e) => `<button class="entry" data-id="${e.id}">
@@ -135,6 +138,9 @@ async function renderToday() {
         <div class="name"><div>${escapeHtml(e.name)}</div>
           <div class="macros">${e.time}${num(e.portion) && num(e.portion) !== 1 ? ` · ×${fmt(num(e.portion))}` : ''} · P ${fmt(num(e.protein))} · C ${fmt(num(e.carbs))} · F ${fmt(num(e.fat))}</div></div>
         <div class="kcal">${fmt0(num(e.kcal))}</div></button>`).join('')}
+      ${plans.map((x) => `<div class="entry planned"><div class="name"><div>${escapeHtml(x.name)}</div>
+          <div class="macros">ในแผน · ${fmt0(num(x.kcal))} kcal</div></div>
+        <button type="button" class="ate-btn" data-plan="${x.id}">กินแล้ว</button></div>`).join('')}
     </section>`;
   }).join('');
   for (const img of container.querySelectorAll('img[data-photo]')) {
@@ -327,20 +333,24 @@ function showPhoto(url) {
   $('photoPreview').hidden = !url;
   $('photoImg').src = url || '';
 }
-async function openDialog(entry) {
+let planCtx = null; // { date, meal } when S2 adds a new food to the week plan
+async function openDialog(entry, ctx = null) {
   form.reset();
+  planCtx = ctx;
+  document.querySelector('#entryDialog label.photo-btn').hidden = !!ctx;
+  form.time.closest('.row').hidden = !!ctx;
   editingId = entry ? entry.id : null;
   pendingPhoto = null;
   keepPhotoId = entry ? entry.photoId || null : null;
   setScanned(null);
-  $('dialogTitle').textContent = entry ? 'แก้ไขอาหาร' : 'เพิ่มอาหาร';
+  $('dialogTitle').textContent = ctx ? 'เพิ่มในแผน' : entry ? 'แก้ไขอาหาร' : 'เพิ่มอาหาร';
   $('deleteBtn').hidden = !entry;
   $('searchBox').hidden = !!entry;
   $('foodSearch').value = '';
   const now = new Date();
   const time = entry ? entry.time : `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   form.time.value = time;
-  form.meal.value = entry ? entry.meal : guessMeal(time);
+  form.meal.value = ctx ? ctx.meal : entry ? entry.meal : guessMeal(time);
   form.portion.value = entry ? num(entry.portion) || 1 : 1;
   if (entry) {
     form.name.value = entry.name;
@@ -560,6 +570,13 @@ async function saveEntry() {
   if (portion <= 0) { toast('จำนวนต้องมากกว่า 0'); return; }
   const per = readPer();
   if (MACRO_KEYS.some((k) => per[k] < 0)) { toast('ค่าต้องไม่ติดลบ'); return; }
+  if (planCtx) {
+    const food = await rememberFood(name, per, scannedBarcode);
+    await addPlanItem(planCtx.date, planCtx.meal, { ...per, name, foodId: food.id }, portion);
+    dialog.close();
+    renderPlan();
+    return;
+  }
   const old = editingId ? await DB.get('entries', editingId) : null;
 
   // Photo: save the new one, drop a replaced or removed one.
@@ -592,6 +609,10 @@ $('deleteBtn').addEventListener('click', async () => {
     const old = await DB.get('entries', editingId);
     if (old && old.photoId) await deletePhoto(old.photoId);
     await DB.remove('entries', editingId);
+    if (old && old.planId) {
+      const plan = await DB.get('plans', old.planId);
+      if (plan) await DB.put('plans', { ...plan, done: false, entryId: null });
+    }
     dialog.close();
     renderToday();
   }
@@ -600,7 +621,9 @@ $('cancelBtn').addEventListener('click', () => dialog.close());
 dialog.addEventListener('close', () => { if (pendingPhoto) { URL.revokeObjectURL(pendingPhoto.url); pendingPhoto = null; } });
 $('addBtn').addEventListener('click', () => openDialog());
 $('meals').addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('.entry');
+  const ate = ev.target.closest('.ate-btn');
+  if (ate) { await ateIt(ate.dataset.plan); return; }
+  const btn = ev.target.closest('.entry:not(.planned)');
   if (!btn) return;
   const entry = await DB.get('entries', btn.dataset.id);
   if (entry) openDialog(entry);
@@ -837,6 +860,131 @@ $('weekChart').addEventListener('click', (ev) => {
   showView('today');
 });
 
+// ---------- S5 Week plan + S6 pick food ----------
+let planWeek = mondayOf(todayStr());
+let planToken = 0;
+const MEAL_SHORT = { breakfast: 'เช้า', lunch: 'กลางวัน', dinner: 'เย็น', snack: 'ของว่าง' };
+async function addPlanItem(date, meal, food, portion = 1) {
+  const item = {
+    id: uid(), date, meal, foodId: food.foodId || food.id || null, name: food.name, portion,
+    kcal: num(food.kcal) * portion, protein: num(food.protein) * portion, carbs: num(food.carbs) * portion, fat: num(food.fat) * portion,
+    done: false, entryId: null, order: Date.now(),
+  };
+  await DB.put('plans', item);
+  return item;
+}
+async function loadPlanWeek(monday) {
+  const dates = Array.from({ length: 7 }, (_, i) => shiftDate(monday, i));
+  const [periods, specials] = await Promise.all([getPeriods(), getDayTargets()]);
+  return Promise.all(dates.map(async (date) => ({
+    date,
+    items: (await DB.byIndex('plans', 'date', date)).sort((a, b) => (a.order || 0) - (b.order || 0)),
+    target: specials.find((d) => d.date === date) || periodFor(periods, date),
+  })));
+}
+async function renderPlan() {
+  const token = ++planToken;
+  $('planTitle').textContent = periodTitle(planWeek, 'week');
+  $('planSub').textContent = periodRange(planWeek, 'week');
+  const days = await loadPlanWeek(planWeek);
+  if (token !== planToken) return;
+  const today = todayStr();
+  $('planDays').innerHTML = days.map((d, i) => {
+    const kcal = d.items.reduce((s, x) => s + num(x.kcal), 0);
+    const t = d.target ? num(d.target.kcal) : 0;
+    const st = t && kcal ? status(kcal, t) : '';
+    const label = `${WEEKDAYS[i]} ${toDate(d.date).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })}`;
+    const slots = MEALS.map(({ key }) => `<div class="slot"><span class="slot-label">${MEAL_SHORT[key]}</span>
+        <div class="slot-items">${d.items.filter((x) => x.meal === key).map((x) => `<div class="plan-item${x.done ? ' done' : ''}">
+          <span class="nm">${x.done ? '✓ ' : ''}${escapeHtml(x.name)}</span><small>${fmt0(num(x.kcal))}</small>
+          <button type="button" class="x" data-del="${x.id}" aria-label="ลบ ${escapeHtml(x.name)}">✕</button></div>`).join('')}</div>
+        <button type="button" class="slot-add" data-date="${d.date}" data-meal="${key}" aria-label="เพิ่มอาหารมื้อ${MEAL_SHORT[key]}">＋</button></div>`).join('');
+    return `<div class="card plan-day${d.date === today ? ' today' : ''}"><div class="plan-head"><b>${label}</b>
+      <span class="kc ${st}">${fmt0(kcal)}${t ? ` / ${fmt0(t)}` : ''} kcal</span></div>${slots}</div>`;
+  }).join('');
+}
+$('prevPlanWeek').addEventListener('click', () => { planWeek = shiftDate(planWeek, -7); renderPlan(); });
+$('nextPlanWeek').addEventListener('click', () => { planWeek = shiftDate(planWeek, 7); renderPlan(); });
+$('planLabel').addEventListener('click', () => { planWeek = mondayOf(todayStr()); renderPlan(); });
+$('planDays').addEventListener('click', async (ev) => {
+  const del = ev.target.closest('[data-del]');
+  if (del) {
+    await DB.remove('plans', del.dataset.del);
+    renderPlan();
+    return;
+  }
+  const add = ev.target.closest('.slot-add');
+  if (add) openPicker({ date: add.dataset.date, meal: add.dataset.meal });
+});
+// Copy last week: fill only slots (day + meal) that are still empty.
+$('copyLastWeek').addEventListener('click', async () => {
+  const [prev, cur] = await Promise.all([loadPlanWeek(shiftDate(planWeek, -7)), loadPlanWeek(planWeek)]);
+  const taken = new Set(cur.flatMap((d) => d.items.map((x) => `${d.date}|${x.meal}`)));
+  let n = 0;
+  for (const d of prev) {
+    const date = shiftDate(d.date, 7);
+    for (const x of d.items) {
+      if (taken.has(`${date}|${x.meal}`)) continue;
+      await DB.put('plans', { ...x, id: uid(), date, done: false, entryId: null, order: Date.now() + n });
+      n += 1;
+    }
+  }
+  toast(n ? `คัดลอก ${n} รายการ` : 'ไม่มีอะไรให้คัดลอก (สัปดาห์ที่แล้วว่าง หรือช่องเต็มแล้ว)');
+  renderPlan();
+});
+// "Ate it" on Today: log the planned food now and mark the plan item done.
+async function ateIt(planId) {
+  const plan = await DB.get('plans', planId);
+  if (!plan || plan.done) return;
+  const now = new Date();
+  const portion = num(plan.portion) || 1;
+  const entry = {
+    id: uid(), date: plan.date, meal: plan.meal, name: plan.name,
+    time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+    portion, per: Object.fromEntries(MACRO_KEYS.map((k) => [k, num(plan[k]) / portion])),
+    kcal: num(plan.kcal), protein: num(plan.protein), carbs: num(plan.carbs), fat: num(plan.fat),
+    foodId: plan.foodId || null, photoId: null, planId: plan.id, updatedAt: Date.now(),
+  };
+  await DB.put('entries', entry);
+  await DB.put('plans', { ...plan, done: true, entryId: entry.id });
+  toast(`บันทึก ${plan.name} แล้ว`);
+  renderToday();
+}
+// S6 pick food for a plan slot
+const pickDialog = $('pickDialog');
+let pickCtx = null, pickFoods = [];
+async function openPicker(ctx) {
+  pickCtx = ctx;
+  $('pickTitle').textContent = `มื้อ${MEAL_SHORT[ctx.meal]} · ${toDate(ctx.date).toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short' })}`;
+  $('pickSearch').value = '';
+  pickFoods = await DB.all('foods');
+  renderPickList();
+  pickDialog.showModal();
+}
+function renderPickList() {
+  const list = rankFoods(pickFoods, $('pickSearch').value).slice(0, 40);
+  $('pickList').innerHTML = list.length ? list.map((f) => `<button type="button" class="suggest" data-id="${f.id}">
+      <span class="star${f.favourite ? '' : ' off'}">★</span><span class="nm">${escapeHtml(f.name)}</span><span class="kc">${fmt0(f.kcal)} kcal</span></button>`).join('')
+    : `<p class="empty">${pickFoods.length ? 'ไม่พบในอาหารของฉัน' : 'ยังไม่มีอาหารของฉัน'}<br>แตะ “เพิ่มอาหารใหม่” ด้านล่าง</p>`;
+}
+$('pickSearch').addEventListener('input', renderPickList);
+$('pickCancel').addEventListener('click', () => pickDialog.close());
+$('pickList').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('.suggest');
+  if (!b) return;
+  const f = pickFoods.find((x) => x.id === b.dataset.id);
+  if (!f) return;
+  await addPlanItem(pickCtx.date, pickCtx.meal, f, 1);
+  pickDialog.close();
+  toast(`เพิ่ม ${f.name} ในแผนแล้ว`);
+  renderPlan();
+});
+$('pickNew').addEventListener('click', () => {
+  const ctx = pickCtx;
+  pickDialog.close();
+  openDialog(null, ctx);
+});
+
 // ---------- S8 Settings ----------
 const tForm = $('targetsForm');
 async function renderSettings() {
@@ -998,7 +1146,7 @@ $('importInput').addEventListener('change', async (ev) => {
 });
 
 // ---------- App update: clear cached files only (IndexedDB data is kept) ----------
-const APP_VERSION = 11; // keep in step with CACHE in sw.js
+const APP_VERSION = 12; // keep in step with CACHE in sw.js
 $('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
 $('refreshAppBtn').addEventListener('click', async () => {
   toast('กำลังล้างแคช…');

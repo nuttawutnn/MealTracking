@@ -49,10 +49,17 @@
     </div>
   </section>
 
-  <!-- S5 Week plan (sprint 5) -->
+  <!-- S5 Week plan -->
   <section class="view" id="view-plan" hidden>
-    <header class="topbar"><span class="spacer-44"></span><span class="title">แผนสัปดาห์</span><span class="spacer-44"></span></header>
-    <div class="content"><div class="card coming">การวางแผนมื้ออาหารจะมาในสปรินต์ 5</div></div>
+    <header class="topbar">
+      <button class="nav-btn" id="prevPlanWeek" aria-label="สัปดาห์ก่อนหน้า">‹</button>
+      <button class="title-btn" id="planLabel" aria-label="กลับไปสัปดาห์นี้"><span class="title" id="planTitle"></span><span class="subtitle" id="planSub"></span></button>
+      <button class="nav-btn" id="nextPlanWeek" aria-label="สัปดาห์ถัดไป">›</button>
+    </header>
+    <div class="content">
+      <button type="button" class="btn copy-btn" id="copyLastWeek">⧉ คัดลอกจากสัปดาห์ที่แล้ว</button>
+      <div id="planDays"></div>
+    </div>
   </section>
 
   <!-- S8 Settings -->
@@ -219,6 +226,20 @@
       <button value="merge" class="btn primary block">รวมกับข้อมูลเดิม</button>
       <button value="replace" class="btn danger block">แทนที่ข้อมูลทั้งหมด</button>
       <button value="cancel" class="btn block">ยกเลิก</button>
+    </form>
+  </dialog>
+
+  <!-- S6 Pick food for plan -->
+  <dialog id="pickDialog" class="sheet">
+    <form id="pickForm" method="dialog">
+      <div class="sheet-head">
+        <button type="button" class="text-btn" id="pickCancel">ยกเลิก</button>
+        <h2 id="pickTitle">เลือกอาหาร</h2>
+        <span class="spacer-44"></span>
+      </div>
+      <input id="pickSearch" class="search" type="search" placeholder="🔍 ค้นหาอาหารของฉัน" autocomplete="off" enterkeyhint="search">
+      <div id="pickList" class="pick-list"></div>
+      <button type="button" class="btn" id="pickNew">＋ เพิ่มอาหารใหม่</button>
     </form>
   </dialog>
 

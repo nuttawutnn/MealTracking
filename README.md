@@ -21,6 +21,7 @@ Design docs (Explore phase): requirements and the signed-off design package (scr
 - Portion size: enter values per portion and how many portions (for example 1.5)
 - Barcode scan: scan a packaged food with the iPhone camera (ZXing, bundled in `vendor/`), or type the number. The app checks My foods first (works offline), then the free Open Food Facts database, and fills the form per serving or per 100 g. Products not found can be typed in and are remembered by barcode
 - Summary (สรุป): switch between week (Monday to Sunday) and month. Bar chart of kcal per day coloured by that day's own target (orange under 95%, green 95–105%, red over 105%), with the target line. Accumulated balance: total over or under target across logged days, about how many kg that is (7,700 kcal ≈ 1 kg), and a running-balance chart. Days logged and days protein met. Tap a bar to open that day
+- Week plan (แผน): 7 days × 4 meals; add from My foods (favourites first) or a new food; planned kcal vs that day's target; copy last week into empty slots only; remove with ✕. Planned foods show greyed on Today with "กินแล้ว", which logs them at the current time (deleting that log puts the plan item back)
 - Meal photos: take or pick a photo, resized to 1080 px JPEG on the phone, shown as a thumbnail
 - Back up everything to one file (share sheet on iPhone) and restore it, merging or replacing
 - Works offline and can be added to your home screen
@@ -52,4 +53,4 @@ Built in sprints (SAP Activate "Realize" phase):
 2. My foods quick add, portion size, meal photos (done)
 3. Barcode scan with Open Food Facts (done)
 4. Weekly summary chart (done)
-5. Weekly meal plan
+5. Weekly meal plan (done)
