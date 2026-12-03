@@ -12,7 +12,9 @@ Design docs (Explore phase): requirements and the signed-off design package (scr
 
 - Thai interface, blue theme (light and dark), bottom tab bar: Today, Summary, Plan, Settings
 - Log foods with calories, protein, carbs and fat, grouped by breakfast, lunch, dinner and snack
-- Daily targets from your TDEE (Settings), with a calorie ring and macro bars on Today: green under 90%, amber 90–105%, red over 105%
+- Daily targets from your TDEE (Settings) with a "From date", so a new target can start next week while past days keep the old one
+- One-day special target: tap the target card on Today to set a target for that day only (reset back to the default any time)
+- Calorie ring and macro bars on Today: green under 90%, amber 90–105%, red over 105%
 - Move between days with the arrows; tap the date to jump back to today
 - Tap a food to edit or delete it
 - My foods: every food you save is remembered; search as you type and pick to fill the numbers; favourites first; manage in Settings → My foods

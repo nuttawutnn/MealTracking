@@ -47,8 +47,9 @@
   <section class="view" id="view-settings" hidden>
     <header class="topbar"><span class="spacer-44"></span><span class="title">ตั้งค่า</span><span class="spacer-44"></span></header>
     <div class="content">
-      <p class="group-label">เป้าหมายต่อวัน (จาก TDEE ของคุณ)</p>
+      <p class="group-label">เป้าหมายตั้งต้นต่อวัน (จาก TDEE ของคุณ)</p>
       <form class="card list" id="targetsForm">
+        <label class="list-row">เริ่มใช้ตั้งแต่<input name="from" type="date" class="date-input" required></label>
         <label class="list-row">แคลอรี่<input name="kcal" type="number" inputmode="decimal" min="0" step="any" placeholder="เช่น 2000"><span class="unit">kcal</span></label>
         <label class="list-row">โปรตีน<input name="protein" type="number" inputmode="decimal" min="0" step="any" placeholder="0"><span class="unit">g</span></label>
         <label class="list-row">คาร์บ<input name="carbs" type="number" inputmode="decimal" min="0" step="any" placeholder="0"><span class="unit">g</span></label>
@@ -56,6 +57,11 @@
       </form>
       <p class="hint" id="macroCheck"></p>
       <button class="btn primary block" id="saveTargets">บันทึกเป้าหมาย</button>
+      <div id="periodsBox" hidden>
+        <p class="group-label">ประวัติเป้าหมาย</p>
+        <div class="card list" id="periodsList"></div>
+        <p class="hint">แตะรายการเพื่อแก้ไข · วันที่ตั้งเป้าหมายพิเศษไว้จะใช้ค่าพิเศษแทน</p>
+      </div>
 
       <div class="card list">
         <button class="list-row link-dark" id="openFoods">อาหารของฉัน<span class="unit" id="foodsCount">›</span></button>
@@ -162,6 +168,27 @@
       <p class="hint">การแก้ไขที่นี่ไม่เปลี่ยนรายการที่บันทึกไปแล้ว</p>
       <button type="submit" class="btn primary block">บันทึก</button>
       <button type="button" id="foodDeleteBtn" class="btn danger block">ลบออกจากอาหารของฉัน</button>
+    </form>
+  </dialog>
+
+  <!-- One-day special target -->
+  <dialog id="dayTargetDialog" class="sheet">
+    <form id="dayTargetForm" method="dialog">
+      <div class="sheet-head">
+        <button type="button" class="text-btn" id="dayTargetCancel">ยกเลิก</button>
+        <h2>เป้าหมายวันนี้</h2>
+        <span class="spacer-44"></span>
+      </div>
+      <p class="hint center" id="dayTargetDate"></p>
+      <div class="card list flat">
+        <label class="list-row">แคลอรี่<input name="kcal" type="number" inputmode="decimal" min="0" step="any" required><span class="unit">kcal</span></label>
+        <label class="list-row">โปรตีน<input name="protein" type="number" inputmode="decimal" min="0" step="any"><span class="unit">g</span></label>
+        <label class="list-row">คาร์บ<input name="carbs" type="number" inputmode="decimal" min="0" step="any"><span class="unit">g</span></label>
+        <label class="list-row">ไขมัน<input name="fat" type="number" inputmode="decimal" min="0" step="any"><span class="unit">g</span></label>
+      </div>
+      <p class="hint" id="dayTargetBase"></p>
+      <button type="submit" class="btn primary block">บันทึกเป้าหมายวันนี้</button>
+      <button type="button" class="btn block" id="dayTargetReset">ใช้ค่าตั้งต้น</button>
     </form>
   </dialog>
 

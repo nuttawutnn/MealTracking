@@ -56,10 +56,41 @@ function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), 2500);
 }
-async function getTargets() {
-  const t = await DB.getSetting('targets');
-  return t && num(t.kcal) > 0 ? t : null;
+// ---------- Targets ----------
+// Default targets are periods with a start date ("from"); a day uses the latest
+// period that started on or before it. A one-day special target overrides that.
+const EARLIEST = '2000-01-01';
+const TARGET_KEYS = ['kcal', 'protein', 'carbs', 'fat'];
+async function getPeriods() {
+  let periods = await DB.getSetting('targetPeriods');
+  if (!periods) {
+    const old = await DB.getSetting('targets'); // sprint 1 single target
+    periods = old && num(old.kcal) > 0 ? [{ from: EARLIEST, ...old }] : [];
+    if (periods.length) await DB.setSetting('targetPeriods', periods);
+  }
+  return periods.sort((a, b) => a.from.localeCompare(b.from));
 }
+const getDayTargets = async () => (await DB.getSetting('dayTargets')) || [];
+function periodFor(periods, date) {
+  let found = null;
+  for (const p of periods) if (p.from <= date) found = p;
+  return found;
+}
+// -> { kcal, protein, carbs, fat, special: bool, base: default or null } or null
+async function targetFor(date) {
+  const [periods, days] = await Promise.all([getPeriods(), getDayTargets()]);
+  const base = periodFor(periods, date);
+  const special = days.find((d) => d.date === date);
+  if (special) return { ...special, special: true, base };
+  return base ? { ...base, special: false, base } : null;
+}
+function mondayOf(dateStr) {
+  const d = toDate(dateStr);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return todayStr(d);
+}
+const fromLabel = (from) => (from === EARLIEST ? 'ตั้งแต่เริ่มใช้แอป' : `ตั้งแต่ ${thaiDate(from)}`);
+const targetText = (t) => `${fmt0(num(t.kcal))} kcal · P ${fmt(num(t.protein))} · C ${fmt(num(t.carbs))} · F ${fmt(num(t.fat))}`;
 
 // ---------- tabs ----------
 function showView(name) {
@@ -77,7 +108,7 @@ async function renderToday() {
   const token = ++renderToken;
   $('dayTitle').textContent = dayTitle(currentDate);
   $('daySub').textContent = thaiDate(currentDate);
-  const [loaded, targets] = await Promise.all([DB.byIndex('entries', 'date', currentDate), getTargets()]);
+  const [loaded, targets] = await Promise.all([DB.byIndex('entries', 'date', currentDate), targetFor(currentDate)]);
   if (token !== renderToken) return; // a newer render started (fast day switching)
   const entries = loaded.sort((a, b) => a.time.localeCompare(b.time));
   const tot = entries.reduce((t, e) => ({
@@ -130,8 +161,11 @@ function targetCard(tot, t) {
     return `<div class="macro"><div class="macro-head"><span>${label}</span><small class="${ms === 'good' ? '' : ms}">${fmt(tot[key])} / ${fmt(target)} g</small></div>
       <div class="bar"><i style="width:${pct.toFixed(1)}%;background:${color}"></i></div></div>`;
   }).join('');
-  return `<div class="card target">${ringSvg(tot.kcal, num(t.kcal), st)}
-    <div class="target-info"><div class="left ${st}">${leftText}</div>${macros}</div></div>`;
+  const top = t.special
+    ? `<div class="target-top"><span class="tag special">เฉพาะวันนี้</span><span>${t.base ? `ค่าตั้งต้น ${fmt0(num(t.base.kcal))} kcal · ` : ''}แตะเพื่อแก้ ›</span></div>`
+    : `<div class="target-top"><span></span><span>แตะเพื่อตั้งเป้าหมายเฉพาะวันนี้ ›</span></div>`;
+  return `<div class="card target-wrap${t.special ? ' special' : ''}" id="targetTap">${top}<div class="target">${ringSvg(tot.kcal, num(t.kcal), st)}
+    <div class="target-info"><div class="left ${st}">${leftText}</div>${macros}</div></div></div>`;
 }
 function setTargetsCard(tot) {
   return `<div class="card set-targets"><div><b>${fmt0(tot.kcal)} kcal</b>
@@ -139,7 +173,45 @@ function setTargetsCard(tot) {
       <div class="hint" style="margin:6px 0 0">ตั้งเป้าหมายจาก TDEE เพื่อดูว่าเหลืออีกเท่าไร</div></div>
     <button class="btn primary small" id="goSettings">ตั้งเป้าหมาย</button></div>`;
 }
-$('targetCard').addEventListener('click', (ev) => { if (ev.target.id === 'goSettings') showView('settings'); });
+$('targetCard').addEventListener('click', (ev) => {
+  if (ev.target.id === 'goSettings') { showView('settings'); return; }
+  if (ev.target.closest('#targetTap')) openDayTarget();
+});
+
+// One-day special target (sheet from the Today target card)
+const dtDialog = $('dayTargetDialog');
+const dtForm = $('dayTargetForm');
+async function openDayTarget() {
+  const t = await targetFor(currentDate);
+  if (!t) return;
+  $('dayTargetDate').textContent = `${thaiDate(currentDate)} · ใช้เฉพาะวันนี้`;
+  for (const k of TARGET_KEYS) dtForm[k].value = num(t[k]) || '';
+  $('dayTargetBase').textContent = t.base ? `ค่าตั้งต้นของวันนี้: ${targetText(t.base)}` : 'ยังไม่มีค่าตั้งต้น';
+  $('dayTargetReset').hidden = !t.special;
+  dtDialog.showModal();
+}
+dtForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const t = { date: currentDate };
+  for (const k of TARGET_KEYS) t[k] = num(dtForm[k].value);
+  if (!t.kcal || TARGET_KEYS.some((k) => t[k] < 0)) { toast('กรุณาใส่แคลอรี่และค่าที่ไม่ติดลบ'); return; }
+  try {
+    const days = (await getDayTargets()).filter((d) => d.date !== currentDate);
+    await DB.setSetting('dayTargets', [...days, t]);
+    dtDialog.close();
+    toast('ตั้งเป้าหมายเฉพาะวันนี้แล้ว');
+    renderToday();
+  } catch (err) {
+    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+  }
+});
+$('dayTargetReset').addEventListener('click', async () => {
+  await DB.setSetting('dayTargets', (await getDayTargets()).filter((d) => d.date !== currentDate));
+  dtDialog.close();
+  toast('กลับไปใช้ค่าตั้งต้นแล้ว');
+  renderToday();
+});
+$('dayTargetCancel').addEventListener('click', () => dtDialog.close());
 
 // ---------- My foods helpers ----------
 const MACRO_KEYS = ['kcal', 'protein', 'carbs', 'fat'];
@@ -445,9 +517,11 @@ $('foodDeleteBtn').addEventListener('click', async () => {
 // ---------- S8 Settings ----------
 const tForm = $('targetsForm');
 async function renderSettings() {
-  const t = (await DB.getSetting('targets')) || {};
-  for (const k of ['kcal', 'protein', 'carbs', 'fat']) tForm[k].value = t[k] || '';
-  updateMacroCheck();
+  const periods = await getPeriods();
+  const today = todayStr();
+  const current = periodFor(periods, today);
+  fillTargetForm(current, mondayOf(today));
+  renderPeriods(periods, current);
   const last = await DB.getSetting('lastBackupAt');
   const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
   $('lastBackup').textContent = last == null ? 'ยังไม่เคยสำรอง' : days === 0 ? 'ล่าสุดวันนี้' : `ล่าสุด ${days} วันที่แล้ว`;
@@ -459,6 +533,38 @@ async function renderSettings() {
   warn.textContent = (last == null ? 'ยังไม่เคยสำรองข้อมูล' : `ไม่ได้สำรองข้อมูลมา ${days} วัน`) +
     ' iPhone อาจล้างข้อมูลเว็บที่ไม่ได้ใช้นาน แนะนำให้สำรองไว้';
 }
+function fillTargetForm(p, from) {
+  tForm.from.value = from;
+  for (const k of TARGET_KEYS) tForm[k].value = p ? p[k] || '' : '';
+  updateMacroCheck();
+}
+function renderPeriods(periods, current) {
+  $('periodsBox').hidden = !periods.length;
+  const today = todayStr();
+  $('periodsList').innerHTML = [...periods].reverse().map((p) => {
+    const tag = p === current ? '<span class="tag now">ใช้อยู่</span>' : p.from > today ? '<span class="tag next">ล่วงหน้า</span>' : '';
+    return `<div class="list-row period" data-from="${p.from}"><div class="info"><b>${fromLabel(p.from)}</b>${tag}<small>${targetText(p)}</small></div>
+      <button type="button" class="del-btn" data-del="${p.from}">ลบ</button></div>`;
+  }).join('');
+}
+$('periodsList').addEventListener('click', async (ev) => {
+  const periods = await getPeriods();
+  const del = ev.target.closest('[data-del]');
+  if (del) {
+    if (!confirm(`ลบเป้าหมาย${fromLabel(del.dataset.del)}?`)) return;
+    await DB.setSetting('targetPeriods', periods.filter((p) => p.from !== del.dataset.del));
+    toast('ลบแล้ว');
+    renderSettings();
+    return;
+  }
+  const row = ev.target.closest('.period');
+  if (!row) return;
+  const p = periods.find((x) => x.from === row.dataset.from);
+  fillTargetForm(p, p.from === EARLIEST ? mondayOf(todayStr()) : p.from);
+  if (p.from === EARLIEST) tForm.from.value = '';
+  tForm.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  toast('แก้ไขค่าแล้วกดบันทึกเป้าหมาย');
+});
 function updateMacroCheck() {
   const p = num(tForm.protein.value), c = num(tForm.carbs.value), f = num(tForm.fat.value), k = num(tForm.kcal.value);
   const sum = p * 4 + c * 4 + f * 9;
@@ -476,9 +582,15 @@ $('saveTargets').addEventListener('click', async () => {
     t[k] = num(v);
   }
   if (!t.kcal) { toast('กรุณาใส่เป้าหมายแคลอรี่'); tForm.kcal.focus(); return; }
+  // Empty date while editing the first period keeps it "since the start".
+  t.from = tForm.from.value || EARLIEST;
   try {
-    await DB.setSetting('targets', t);
-    toast('บันทึกเป้าหมายแล้ว');
+    const periods = (await getPeriods()).filter((p) => p.from !== t.from);
+    // The first period ever covers all earlier days.
+    if (!periods.length) t.from = t.from <= todayStr() ? EARLIEST : t.from;
+    await DB.setSetting('targetPeriods', [...periods, t].sort((a, b) => a.from.localeCompare(b.from)));
+    toast(t.from === EARLIEST ? 'บันทึกเป้าหมายแล้ว' : `บันทึกเป้าหมาย${fromLabel(t.from)}แล้ว`);
+    renderSettings();
   } catch (err) {
     toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
   }
