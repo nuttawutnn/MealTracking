@@ -4,14 +4,23 @@ A personal meal tracker that runs in your phone's browser. Log what you eat, wit
 
 All data stays on your device (in the browser's storage). Nothing is sent to a server and nothing costs money to run.
 
+Live app: https://nuttawutnn.github.io/MealTracking/
+
+Design docs (Explore phase): requirements and the signed-off design package (screens, flow, logic, UI, theme, data model) are kept in the project's Claude docs.
+
 ## Features so far
 
+- Thai interface, blue theme (light and dark), bottom tab bar: Today, Summary, Plan, Settings
 - Log foods with calories, protein, carbs and fat, grouped by breakfast, lunch, dinner and snack
-- Daily totals at the top
+- Daily targets from your TDEE (Settings), with a calorie ring and macro bars on Today: green under 90%, amber 90–105%, red over 105%
 - Move between days with the arrows; tap the date to jump back to today
 - Tap a food to edit or delete it
-- Back up your data to a file, and restore it on another device
+- Back up everything to one file (share sheet on iPhone) and restore it, merging or replacing
 - Works offline and can be added to your home screen
+
+## Data
+
+IndexedDB database `meal-tracking`, version 2. Stores: `entries`, `foods` (My foods), `photos`, `plans`, `settings`. Upgrading from version 1 keeps existing entries.
 
 ## Use it on your phone
 
@@ -29,7 +38,10 @@ Then open http://localhost:8000.
 
 ## Roadmap
 
-1. Food log (done)
-2. Daily nutrition summary with targets
-3. Meal photos, "my foods" quick add, and barcode scan (Open Food Facts)
-4. Weekly meal plan
+Built in sprints (SAP Activate "Realize" phase):
+
+1. Foundation: Thai UI, blue theme, tab bar, database v2, targets (done)
+2. My foods quick add, portion size, meal photos
+3. Barcode scan with Open Food Facts
+4. Weekly summary chart
+5. Weekly meal plan
