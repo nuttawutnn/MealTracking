@@ -97,6 +97,7 @@ function showView(name) {
   for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== `view-${name}`;
   for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.view === name);
   if (name === 'today') renderToday();
+  if (name === 'summary') renderSummary();
   if (name === 'settings') renderSettings();
   window.scrollTo(0, 0);
 }
@@ -664,6 +665,122 @@ $('foodDeleteBtn').addEventListener('click', async () => {
   }
 });
 
+// ---------- S4 Summary (Monday to Sunday, each day vs its own target) ----------
+const WEEKDAYS = ['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'];
+let summaryWeek = mondayOf(todayStr());
+let summaryToken = 0;
+function weekTitle(monday) {
+  const thisWeek = mondayOf(todayStr());
+  if (monday === thisWeek) return 'สัปดาห์นี้';
+  if (monday === shiftDate(thisWeek, -7)) return 'สัปดาห์ที่แล้ว';
+  if (monday === shiftDate(thisWeek, 7)) return 'สัปดาห์หน้า';
+  return 'สรุปสัปดาห์';
+}
+function weekRange(monday) {
+  const a = toDate(monday), b = toDate(shiftDate(monday, 6));
+  const end = b.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
+  const start = a.getMonth() === b.getMonth() ? String(a.getDate()) : a.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
+  return `${start} – ${end}`;
+}
+async function loadWeek(monday) {
+  const dates = Array.from({ length: 7 }, (_, i) => shiftDate(monday, i));
+  return Promise.all(dates.map(async (date) => {
+    const [entries, target] = await Promise.all([DB.byIndex('entries', 'date', date), targetFor(date)]);
+    const tot = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+    for (const e of entries) for (const k of TARGET_KEYS) tot[k] += num(e[k]);
+    return { date, logged: entries.length > 0, tot, target };
+  }));
+}
+function weekChartSvg(days) {
+  const W = 340, H = 210, L = 34, T = 16, B = 40, plotH = H - T - B, slot = (W - L) / 7;
+  const top = Math.max(500, ...days.map((d) => d.tot.kcal), ...days.map((d) => (d.target ? num(d.target.kcal) : 0)));
+  const step = top > 3000 ? 1000 : 500;
+  const max = Math.ceil((top * 1.08) / step) * step;
+  const y = (v) => T + plotH - (v / max) * plotH;
+  const today = todayStr();
+  let svg = '';
+  for (let v = 0; v <= max; v += step) {
+    svg += `<line x1="${L}" x2="${W}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--line)" stroke-width="1"/>
+      <text x="${L - 6}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--muted)">${v >= 1000 ? `${v / 1000}k` : v}</text>`;
+  }
+  days.forEach((d, i) => {
+    const x0 = L + i * slot, cx = x0 + slot / 2, bw = slot * 0.56;
+    const t = d.target ? num(d.target.kcal) : 0;
+    if (d.logged) {
+      const st = t ? status(d.tot.kcal, t) : null;
+      const color = st ? `var(--${st})` : 'var(--primary)';
+      const yy = y(d.tot.kcal), h = Math.max(T + plotH - yy, 2);
+      svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${(T + plotH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${color}"/>
+        <text x="${cx.toFixed(1)}" y="${(Math.min(T + plotH - h, t ? y(t) : Infinity) - 5).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--text)">${fmt0(d.tot.kcal)}</text>`;
+    }
+    if (t) {
+      svg += `<line x1="${(x0 + slot * 0.08).toFixed(1)}" x2="${(x0 + slot * 0.92).toFixed(1)}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}" stroke="var(--text)" stroke-width="2" stroke-dasharray="4 3"/>`;
+    }
+    const isToday = d.date === today;
+    const lc = isToday ? 'var(--primary)' : 'var(--muted)';
+    svg += `<text x="${cx.toFixed(1)}" y="${H - 22}" text-anchor="middle" font-size="12" font-weight="${isToday ? 700 : 400}" fill="${lc}">${WEEKDAYS[i]}</text>
+      <text x="${cx.toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="11" font-weight="${isToday ? 700 : 400}" fill="${lc}">${toDate(d.date).getDate()}</text>
+      <rect class="bar-hit" data-date="${d.date}" x="${x0.toFixed(1)}" y="0" width="${slot.toFixed(1)}" height="${H}" fill="transparent"/>`;
+  });
+  const label = days.map((d, i) => `${WEEKDAYS[i]} ${d.logged ? `${fmt0(d.tot.kcal)} kcal` : 'ไม่มีข้อมูล'}${d.target ? ` เป้า ${fmt0(num(d.target.kcal))}` : ''}`).join(', ');
+  return `<svg class="week-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}">${svg}</svg>`;
+}
+function avgCard(days) {
+  const logged = days.filter((d) => d.logged);
+  if (!logged.length) return '<p class="card-title">ค่าเฉลี่ยต่อวัน</p><p class="hint center">ยังไม่มีข้อมูลในสัปดาห์นี้</p>';
+  const avg = logged.reduce((s, d) => s + d.tot.kcal, 0) / logged.length;
+  const withT = logged.filter((d) => d.target && num(d.target.kcal));
+  const avgT = withT.length ? withT.reduce((s, d) => s + num(d.target.kcal), 0) / withT.length : 0;
+  const counts = { good: 0, warn: 0, over: 0 };
+  for (const d of withT) counts[status(d.tot.kcal, num(d.target.kcal))] += 1;
+  const st = avgT ? status(avg, avgT) : '';
+  return `<p class="card-title">ค่าเฉลี่ยต่อวัน<small>นับเฉพาะวันที่บันทึก</small></p>
+    <div class="stats">
+      <div class="stat"><b class="${st}">${fmt0(avg)}</b><small>kcal${avgT ? ` · เป้าเฉลี่ย ${fmt0(avgT)}` : ''}</small></div>
+      <div class="stat"><b>${logged.length}/7</b><small>วันที่บันทึก</small></div>
+      <div class="stat"><b class="warn">${counts.warn}</b><small>วันใกล้เป้า (90–105%)</small></div>
+      <div class="stat"><b class="over">${counts.over}</b><small>วันเกินเป้า</small></div>
+    </div>`;
+}
+function macroCard(days) {
+  const logged = days.filter((d) => d.logged);
+  if (!logged.length) return '<p class="card-title">สารอาหารเฉลี่ยต่อวัน</p><p class="hint center">ยังไม่มีข้อมูล</p>';
+  const n = logged.length;
+  const avg = Object.fromEntries(MACROS.map(({ key }) => [key, logged.reduce((s, d) => s + d.tot[key], 0) / n]));
+  const kcalOf = { protein: avg.protein * 4, carbs: avg.carbs * 4, fat: avg.fat * 9 };
+  const sum = kcalOf.protein + kcalOf.carbs + kcalOf.fat;
+  const withT = logged.filter((d) => d.target);
+  const avgT = (key) => (withT.length ? withT.reduce((s, d) => s + num(d.target[key]), 0) / withT.length : 0);
+  const pct = (key) => (sum ? (kcalOf[key] / sum) * 100 : 0);
+  const split = MACROS.map(({ key, color }) => `<i style="width:${pct(key).toFixed(1)}%;background:${color}"></i>`).join('');
+  const rows = MACROS.map(({ key, label, color }) => {
+    const t = avgT(key);
+    const st = t ? status(avg[key], t) : '';
+    return `<div class="macro-row"><i class="dot" style="background:${color}"></i><span class="name">${label}</span>
+      <span class="${st === 'good' ? '' : st}">${fmt(avg[key])}${t ? ` / ${fmt(t)}` : ''} g</span><small>${fmt0(pct(key))}%</small></div>`;
+  }).join('');
+  return `<p class="card-title">สารอาหารเฉลี่ยต่อวัน<small>% ของแคลอรี่</small></p><div class="split">${split}</div>${rows}`;
+}
+async function renderSummary() {
+  const token = ++summaryToken;
+  $('weekTitle').textContent = weekTitle(summaryWeek);
+  $('weekSub').textContent = weekRange(summaryWeek);
+  const days = await loadWeek(summaryWeek);
+  if (token !== summaryToken) return;
+  $('weekChart').innerHTML = weekChartSvg(days);
+  $('weekAvg').innerHTML = avgCard(days);
+  $('weekMacros').innerHTML = macroCard(days);
+}
+$('prevWeek').addEventListener('click', () => { summaryWeek = shiftDate(summaryWeek, -7); renderSummary(); });
+$('nextWeek').addEventListener('click', () => { summaryWeek = shiftDate(summaryWeek, 7); renderSummary(); });
+$('weekLabel').addEventListener('click', () => { summaryWeek = mondayOf(todayStr()); renderSummary(); });
+$('weekChart').addEventListener('click', (ev) => {
+  const hit = ev.target.closest('[data-date]');
+  if (!hit) return;
+  currentDate = hit.dataset.date;
+  showView('today');
+});
+
 // ---------- S8 Settings ----------
 const tForm = $('targetsForm');
 async function renderSettings() {
@@ -825,7 +942,7 @@ $('importInput').addEventListener('change', async (ev) => {
 });
 
 // ---------- App update: clear cached files only (IndexedDB data is kept) ----------
-const APP_VERSION = 8; // keep in step with CACHE in sw.js
+const APP_VERSION = 9; // keep in step with CACHE in sw.js
 $('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
 $('refreshAppBtn').addEventListener('click', async () => {
   toast('กำลังล้างแคช…');
