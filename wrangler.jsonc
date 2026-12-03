@@ -1,0 +1,8 @@
+// Cloudflare Workers static hosting for the meal app (no server code, files served as they are).
+{
+  "name": "nnmeal",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "." },
+  "workers_dev": true,
+  "preview_urls": true
+}
