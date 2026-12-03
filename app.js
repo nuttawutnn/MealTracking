@@ -666,6 +666,11 @@ $('foodDeleteBtn').addEventListener('click', async () => {
 });
 
 // ---------- S4 Summary (week Monday–Sunday or calendar month; each day vs its own target) ----------
+// Chart colours (ning, CR-4): under 95% orange, 95–105% green, over 105% red.
+function chartStatus(eaten, target) {
+  const r = eaten / target;
+  return r > 1.05 ? 'over' : r >= 0.95 ? 'good' : 'under';
+}
 const WEEKDAYS = ['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'];
 const KCAL_PER_KG = 7700; // rough energy in 1 kg of body fat
 let summaryMode = 'week';
@@ -725,7 +730,7 @@ function kcalChartSvg(days) {
     const x0 = L + i * slot, cx = x0 + slot / 2, bw = slot * (month ? 0.7 : 0.56);
     const t = d.target ? num(d.target.kcal) : 0;
     if (d.logged) {
-      const st = t ? status(d.tot.kcal, t) : null;
+      const st = t ? chartStatus(d.tot.kcal, t) : null;
       const color = st ? `var(--${st})` : 'var(--primary)';
       const h = Math.max(T + plotH - y(d.tot.kcal), 2);
       svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${(T + plotH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="${month ? 1.5 : 4}" fill="${color}"/>`;
@@ -993,7 +998,7 @@ $('importInput').addEventListener('change', async (ev) => {
 });
 
 // ---------- App update: clear cached files only (IndexedDB data is kept) ----------
-const APP_VERSION = 10; // keep in step with CACHE in sw.js
+const APP_VERSION = 11; // keep in step with CACHE in sw.js
 $('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
 $('refreshAppBtn').addEventListener('click', async () => {
   toast('กำลังล้างแคช…');
