@@ -20,7 +20,7 @@ Design docs (Explore phase): requirements and the signed-off design package (scr
 - My foods: every food you save is remembered; search as you type and pick to fill the numbers; favourites first; manage in Settings → My foods
 - Portion size: enter values per portion and how many portions (for example 1.5)
 - Barcode scan: scan a packaged food with the iPhone camera (ZXing, bundled in `vendor/`), or type the number. The app checks My foods first (works offline), then the free Open Food Facts database, and fills the form per serving or per 100 g. Products not found can be typed in and are remembered by barcode
-- Summary (สรุป): week picker (Monday to Sunday), bar chart of kcal per day coloured by that day's own target with the target line, averages over logged days, days near or over target, and average macros with % of calories. Tap a bar to open that day
+- Summary (สรุป): switch between week (Monday to Sunday) and month. Bar chart of kcal per day coloured by that day's own target, with the target line. Accumulated balance: total over or under target across logged days, about how many kg that is (7,700 kcal ≈ 1 kg), and a running-balance chart. Days logged and days protein met. Tap a bar to open that day
 - Meal photos: take or pick a photo, resized to 1080 px JPEG on the phone, shown as a thumbnail
 - Back up everything to one file (share sheet on iPhone) and restore it, merging or replacing
 - Works offline and can be added to your home screen
