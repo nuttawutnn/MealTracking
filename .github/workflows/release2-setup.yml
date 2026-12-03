@@ -1,0 +1,84 @@
+# Release 2: sets up Supabase (database, login function, auth settings) and uploads a
+# Cloudflare preview of this branch. Runs on pushes to Release 2 branches, or by hand.
+# Needs repository secrets SUPABASE_ACCESS_TOKEN and CLOUDFLARE_API_TOKEN.
+name: release2-setup
+on:
+  push:
+    branches: ['claude/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: write
+env:
+  SUPABASE_REF: qqpdbectlnwkwwrhjzlc
+  SITE_URL: https://nnmeal.nnpages.workers.dev
+  CLOUDFLARE_ACCOUNT_ID: 95e52d3fed29fe54d7203e5457e92b85
+  PREVIEW_ALIAS: r2
+jobs:
+  setup:
+    if: github.repository == 'nuttawutnn/MealTracking'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+
+      - name: Supabase database scripts
+        env: { SUPABASE_ACCESS_TOKEN: '${{ secrets.SUPABASE_ACCESS_TOKEN }}' }
+        run: |
+          set -euo pipefail
+          for f in supabase/sprint*.sql; do
+            echo "== $f"
+            jq -Rs '{query: .}' "$f" > /tmp/q.json
+            code=$(curl -sS -o /tmp/r.json -w '%{http_code}' -X POST \
+              "https://api.supabase.com/v1/projects/$SUPABASE_REF/database/query" \
+              -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H 'Content-Type: application/json' --data @/tmp/q.json)
+            echo "HTTP $code"; head -c 600 /tmp/r.json; echo
+            if [ "$code" -ge 300 ]; then
+              echo "SQL failed: $f (HTTP $code: $(head -c 200 /tmp/r.json | tr '\n' ' '))" >> /tmp/report.txt
+              case "$f" in *cleanup*) continue ;; *) exit 1 ;; esac
+            fi
+            echo "SQL ok: $f" >> /tmp/report.txt
+          done
+
+      - name: Supabase edge functions
+        env: { SUPABASE_ACCESS_TOKEN: '${{ secrets.SUPABASE_ACCESS_TOKEN }}' }
+        run: |
+          set -euo pipefail
+          for d in supabase/functions/*/; do
+            fn=$(basename "$d")
+            npx -y supabase@latest functions deploy "$fn" --project-ref "$SUPABASE_REF" --no-verify-jwt --use-api 2>&1 | tail -5
+            echo "Function deployed: $fn (verify JWT off)" >> /tmp/report.txt
+          done
+
+      - name: Supabase auth settings
+        env: { SUPABASE_ACCESS_TOKEN: '${{ secrets.SUPABASE_ACCESS_TOKEN }}' }
+        run: |
+          set -euo pipefail
+          body=$(jq -n --arg site "$SITE_URL" '{site_url: $site,
+            uri_allow_list: ($site + "/**," + "https://*-nnmeal.nnpages.workers.dev/**"),
+            password_min_length: 8, mailer_autoconfirm: false}')
+          code=$(curl -sS -o /tmp/a.json -w '%{http_code}' -X PATCH \
+            "https://api.supabase.com/v1/projects/$SUPABASE_REF/config/auth" \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H 'Content-Type: application/json' -d "$body")
+          echo "HTTP $code"; head -c 300 /tmp/a.json; echo
+          [ "$code" -lt 300 ] || { echo "Auth settings failed (HTTP $code)" | tee -a /tmp/report.txt; exit 1; }
+          echo "Auth settings: site $SITE_URL, confirm email on, password 8+" >> /tmp/report.txt
+
+      - name: Cloudflare preview
+        env: { CLOUDFLARE_API_TOKEN: '${{ secrets.CLOUDFLARE_API_TOKEN }}' }
+        run: |
+          set -euo pipefail
+          npx -y wrangler@4 versions upload --preview-alias "$PREVIEW_ALIAS" 2>&1 | tee /tmp/cf.txt | tail -15
+          url=$(grep -oE "https://$PREVIEW_ALIAS-[a-z0-9.-]+workers\.dev" /tmp/cf.txt | head -1 || true)
+          echo "Preview: ${url:-see log}" >> /tmp/report.txt
+
+      - name: Report on the pull request
+        if: always()
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          pr=$(gh api "repos/${{ github.repository }}/pulls?head=${{ github.repository_owner }}:${{ github.ref_name }}&state=open" --jq '.[0].number')
+          [ -n "$pr" ] || exit 0
+          { echo "**release2-setup** on \`${GITHUB_SHA::7}\`: ${{ job.status }}"; echo; cat /tmp/report.txt 2>/dev/null | sed 's/^/- /';
+            echo; echo "[Run log](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"; } > /tmp/c.md
+          gh api "repos/${{ github.repository }}/issues/$pr/comments" -F body=@/tmp/c.md > /dev/null
