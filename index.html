@@ -105,6 +105,7 @@
         <img id="photoImg" alt="รูปมื้ออาหาร">
         <button type="button" class="photo-remove" id="photoRemove" aria-label="ลบรูป">✕</button>
       </div>
+      <p class="scan-info" id="scanInfo" hidden></p>
       <label>ชื่ออาหาร<input name="name" required autocomplete="off" placeholder="เช่น ผัดกะเพราหมูไข่ดาว"></label>
       <div class="row">
         <label>มื้อ
@@ -200,6 +201,27 @@
       <button value="merge" class="btn primary block">รวมกับข้อมูลเดิม</button>
       <button value="replace" class="btn danger block">แทนที่ข้อมูลทั้งหมด</button>
       <button value="cancel" class="btn block">ยกเลิก</button>
+    </form>
+  </dialog>
+
+  <!-- S3 Barcode scan -->
+  <dialog id="scanDialog" class="sheet">
+    <form id="scanForm" method="dialog">
+      <div class="sheet-head">
+        <button type="button" class="text-btn" id="scanCancel">ยกเลิก</button>
+        <h2>สแกนบาร์โค้ด</h2>
+        <span class="spacer-44"></span>
+      </div>
+      <div class="scan-view" id="scanView">
+        <video id="scanVideo" playsinline muted autoplay></video>
+        <div class="scan-frame"></div>
+        <p class="scan-msg" id="scanMsg">กำลังเปิดกล้อง…</p>
+      </div>
+      <p class="hint center">ส่องบาร์โค้ดบนห่อให้อยู่ในกรอบ</p>
+      <div class="row scan-manual">
+        <input id="scanCode" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="หรือพิมพ์เลขบาร์โค้ด" autocomplete="off" enterkeyhint="search">
+        <button type="submit" class="btn" id="scanLookup">ค้นหา</button>
+      </div>
     </form>
   </dialog>
 
