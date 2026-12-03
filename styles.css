@@ -140,3 +140,19 @@ dialog input[type=time], dialog input[type=date] { -webkit-appearance: none; app
 .portion-label { flex: 1; font-size: 13px; color: var(--muted); }
 .portion-row input { width: 80px; flex: none; text-align: center; }
 .step-btn { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-size: 22px; color: var(--primary); cursor: pointer; flex: none; }
+
+/* Change request 1: targets by date */
+.list-row input.date-input { width: auto; min-width: 150px; -webkit-appearance: none; appearance: none; min-height: 36px; }
+.period { cursor: pointer; }
+.period .info { flex: 1; min-width: 0; }
+.period .info small { display: block; color: var(--muted); font-size: 13px; }
+.tag { border-radius: 8px; padding: 1px 6px; font-size: 11px; font-weight: 600; margin-left: 4px; }
+.tag.now { background: #e3f5ea; color: #1e7a45; }
+.tag.next { background: var(--primary-soft); color: var(--primary); }
+.tag.special { background: #fff4d6; color: #8a6100; font-size: 12px; padding: 2px 8px; margin: 0; }
+.card.target-wrap { cursor: pointer; }
+.card.target-wrap.special { border: 2px solid var(--warn); }
+.target-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 12px; color: var(--muted); }
+.hint.center { text-align: center; margin: 0; }
+.card.list.flat { margin: 0; }
+.del-btn { border: 0; background: none; color: var(--over); font-size: 14px; min-height: 44px; padding: 0 4px; cursor: pointer; }
