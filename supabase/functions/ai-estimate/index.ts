@@ -26,50 +26,39 @@ If no nutrition label is readable, set is_food=false.
 Otherwise give the product name in Thai if shown (else as printed), the serving in Thai
 (e.g. "1 ซอง (30 g)"), and kcal, protein g, carbs g, fat g for ONE serving as printed. confidence = high, medium or low.`,
 };
-const SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    is_food: { type: 'BOOLEAN' }, name: { type: 'STRING' }, portion: { type: 'STRING' },
-    kcal: { type: 'NUMBER' }, protein: { type: 'NUMBER' }, carbs: { type: 'NUMBER' }, fat: { type: 'NUMBER' },
-    confidence: { type: 'STRING', enum: ['high', 'medium', 'low'] },
-  },
-  required: ['is_food', 'name', 'portion', 'kcal', 'protein', 'carbs', 'fat', 'confidence'],
-};
+// Answer format, asked for in words (works on every model, unlike a strict schema).
+const FORMAT = `Answer with JSON only, exactly these keys:
+{"is_food": true|false, "name": string, "portion": string, "kcal": number, "protein": number, "carbs": number, "fat": number, "confidence": "high"|"medium"|"low"}`;
 
-// Free-tier model: GEMINI_MODEL if set, else the newest "flash" models this key can use.
+// Free-tier models, tried in order until one answers. GEMINI_MODEL (server secret) can put one first.
+// Checked 2026-12-03 with the ai-check workflow: 2.5 models are closed to new keys; the "latest" aliases
+// follow Google's current free models. The model that last worked is tried first.
 const API = 'https://generativelanguage.googleapis.com/v1beta';
-let models: string[] | null = null;
-async function pickModels(key: string): Promise<string[]> {
-  const fixed = Deno.env.get('GEMINI_MODEL');
-  if (fixed) return [fixed];
-  if (models) return models;
-  const r = await fetch(`${API}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } });
-  if (!r.ok) return ['gemini-flash-latest', 'gemini-flash-lite-latest'];
-  const list = ((await r.json()).models || [])
-    .filter((m: any) => (m.supportedGenerationMethods || []).includes('generateContent'))
-    .map((m: any) => String(m.name).replace('models/', ''))
-    .filter((n: string) => /^gemini-[\d.]+-flash/.test(n) && !/image|tts|audio|live|exp|preview|thinking|native|\d{3}$/.test(n));
-  const ver = (n: string) => parseFloat(n.split('-')[1]) || 0;
-  list.sort((a: string, b: string) => ver(b) - ver(a) || Number(a.includes('lite')) - Number(b.includes('lite')) || a.length - b.length);
-  models = list.length ? list.slice(0, 4) : ['gemini-flash-latest', 'gemini-flash-lite-latest'];
-  return models;
-}
+const MODELS = ['gemini-flash-latest', 'gemini-3.5-flash', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+let lastGood = '';
 async function ask(key: string, kind: string, image: string, mime: string) {
+  const extra = Deno.env.get('GEMINI_MODEL');
+  const order = [...new Set([lastGood, extra, ...MODELS].filter(Boolean) as string[])];
   let busy = false;
-  for (const model of await pickModels(key)) {
+  for (const model of order.slice(0, 5)) {
     const r = await fetch(`${API}/models/${model}:generateContent`, {
       method: 'POST',
       headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ inline_data: { mime_type: mime, data: image } }, { text: PROMPTS[kind] }] }],
-        generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: SCHEMA },
+        contents: [{ parts: [{ inline_data: { mime_type: mime, data: image } }, { text: `${PROMPTS[kind]}\n${FORMAT}` }] }],
+        generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
       }),
     });
-    if (r.status === 429 || r.status === 503 || r.status === 404) { busy = busy || r.status !== 404; continue; } // try the next model
-    if (!r.ok) { console.error('gemini', model, r.status, (await r.text()).slice(0, 300)); return { error: 'ai_failed' }; }
+    if (!r.ok) {
+      if (r.status === 429 || r.status === 503) busy = true;
+      console.error('gemini', model, r.status, (await r.text()).slice(0, 200));
+      continue; // try the next model
+    }
     const body = await r.json();
     const text = body?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '';
-    try { return { model, answer: JSON.parse(text) }; } catch { return { error: 'ai_failed' }; }
+    const json = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
+    try { const answer = JSON.parse(json); lastGood = model; return { model, answer }; }
+    catch { console.error('gemini', model, 'not JSON', text.slice(0, 200)); }
   }
   return { error: busy ? 'ai_busy' : 'ai_failed' };
 }

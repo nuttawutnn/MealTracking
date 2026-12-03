@@ -1,5 +1,5 @@
-# Diagnostics for the AI function: which Gemini models the key can use, whether a test call
-# works, and the latest ai-estimate log lines. Never prints the key. Runs when the AI function changes, or by hand.
+# Diagnostics for the AI function: which Gemini models the key can use, whether an image call
+# works on each model the AI function tries. Never prints the key. Runs when the AI function changes, or by hand.
 name: ai-check
 on:
   workflow_dispatch:
@@ -25,25 +25,13 @@ jobs:
           { echo "- List models: HTTP $code"
             echo '```'; jq -r '.models[]? | select(.supportedGenerationMethods|index("generateContent")) | .name' /tmp/m.json | grep -i flash | head -30
             jq -r '.error.message? // empty' /tmp/m.json | head -c 300; echo '```'; } >> /tmp/report.txt
-          for m in gemini-flash-latest gemini-flash-lite-latest $(jq -r '.models[]?.name' /tmp/m.json | sed 's#models/##' | grep -E '^gemini-[0-9.]+-flash' | grep -vE 'image|tts|audio|live|exp|preview|thinking|native|[0-9]{3}$' | head -4); do
-            body='{"contents":[{"parts":[{"text":"Reply with the word ok"}]}]}'
-            code=$(curl -sS -o /tmp/g.json -w '%{http_code}' -X POST "$API/models/$m:generateContent" -H "x-goog-api-key: $GEMINI_API_KEY" -H 'Content-Type: application/json' -d "$body")
-            msg=$(jq -r '.error.message? // (.candidates[0].content.parts[0].text // "")' /tmp/g.json | tr '\n' ' ' | head -c 200)
-            echo "- Test $m: HTTP $code $msg" >> /tmp/report.txt
-          done
-
-      - name: Latest ai-estimate logs
-        env: { SUPABASE_ACCESS_TOKEN: '${{ secrets.SUPABASE_ACCESS_TOKEN }}' }
-        run: |
-          set -uo pipefail
-          start=$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ); end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          for sql in "select timestamp, event_message from function_logs order by timestamp desc limit 25" \
-                     "select timestamp, event_message, response.status_code from function_edge_logs cross join unnest(metadata) as m cross join unnest(m.response) as response order by timestamp desc limit 15"; do
-            code=$(curl -sS -G -o /tmp/l.json -w '%{http_code}' "https://api.supabase.com/v1/projects/$SUPABASE_REF/analytics/endpoints/logs.all" \
-              --data-urlencode "sql=$sql" --data-urlencode "iso_timestamp_start=$start" --data-urlencode "iso_timestamp_end=$end" \
-              -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN")
-            { echo "- Logs query: HTTP $code"; echo '```'; jq -r '(.result // [])[] | [(.timestamp|tostring), (.status_code // "" | tostring), (.event_message // "" | .[0:300])] | join(" | ")' /tmp/l.json 2>/dev/null | head -25
-              jq -r '.error? // empty | tostring' /tmp/l.json 2>/dev/null | head -c 300; echo '```'; } >> /tmp/report.txt
+          # Same call the app makes: an image + JSON answer, on each model the function tries.
+          img=$(python3 -c "import base64,zlib,struct;w=h=64;raw=b''.join(b'\\x00'+bytes([200,120,40])*w for _ in range(h));c=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d));print(base64.b64encode(b'\\x89PNG\\r\\n\\x1a\\n'+c(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+c(b'IDAT',zlib.compress(raw))+c(b'IEND',b'')).decode())")
+          for m in gemini-flash-latest gemini-3.5-flash gemini-flash-lite-latest gemini-3.5-flash-lite gemini-3.1-flash-lite; do
+            jq -n --arg d "$img" '{contents:[{parts:[{inline_data:{mime_type:"image/png",data:$d}},{text:"Is this food? Answer JSON {\"is_food\": true|false}"}]}],generationConfig:{responseMimeType:"application/json"}}' > /tmp/b.json
+            code=$(curl -sS -o /tmp/g.json -w '%{http_code}' -X POST "$API/models/$m:generateContent" -H "x-goog-api-key: $GEMINI_API_KEY" -H 'Content-Type: application/json' --data @/tmp/b.json)
+            msg=$(jq -r '.error.message? // (.candidates[0].content.parts[0].text // "")' /tmp/g.json | tr '\n' ' ' | head -c 160)
+            echo "- Image test $m: HTTP $code $msg" >> /tmp/report.txt
           done
 
       - name: Report on the pull request
