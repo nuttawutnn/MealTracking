@@ -1,14 +1,14 @@
 :root {
   --primary: #2563eb; --primary-soft: #e8f0fe;
   --bg: #f5f7fa; --surface: #fff; --text: #1d2420; --muted: #6b746f; --line: #e3e6e3;
-  --good: #2f9e5b; --warn: #e0a100; --over: #c0392b;
+  --good: #2f9e5b; --warn: #e0a100; --over: #c0392b; --under: #e8730c;
   --protein: #14a3a3; --carbs: #e58a2e; --fat: #9b59b6;
   --tabbar-h: calc(56px + env(safe-area-inset-bottom));
   font-family: "Noto Sans Thai", Thonburi, -apple-system, "Segoe UI", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root { --primary:#60a5fa; --primary-soft:#1e2a44; --bg:#121513; --surface:#1c201d; --text:#e8ece9; --muted:#9aa39d; --line:#2b312d;
-          --good:#4cc27a; --warn:#f2c14e; --over:#e57368; }
+          --good:#4cc27a; --warn:#f2c14e; --over:#e57368; --under:#f59e4b; }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
@@ -176,7 +176,7 @@ dialog input[type=time], dialog input[type=date] { -webkit-appearance: none; app
 .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin-top: 6px; }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-.dot.good { background: var(--good); } .dot.warn { background: var(--warn); } .dot.over { background: var(--over); }
+.dot.under { background: var(--under); } .dot.good { background: var(--good); } .dot.warn { background: var(--warn); } .dot.over { background: var(--over); }
 .dash { width: 16px; border-top: 2px dashed var(--text); display: inline-block; }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .stat { background: var(--bg); border-radius: 12px; padding: 10px 12px; }

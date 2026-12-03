@@ -1,5 +1,5 @@
 // Offline support. Network first (so updates show at once), cache as fallback.
-const CACHE = 'meal-tracking-v10';
+const CACHE = 'meal-tracking-v11';
 const FILES = ['./', 'index.html', 'styles.css', 'db.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'vendor/zxing.min.js'];
 
 self.addEventListener('install', (e) => {
