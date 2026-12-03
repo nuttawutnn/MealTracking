@@ -17,6 +17,71 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- A1–A5 Accounts (Release 2) -->
+  <section class="auth-view" id="view-auth" hidden>
+    <form class="auth" id="loginForm" novalidate>
+      <div class="logo" aria-hidden="true">🍽</div>
+      <h1>บันทึกมื้ออาหาร</h1>
+      <p class="sub">เข้าสู่ระบบเพื่อดูข้อมูลของคุณ</p>
+      <label>ชื่อเรียก หรือ อีเมล<input name="login" autocomplete="username" autocapitalize="off" required></label>
+      <label>รหัสผ่าน<input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="errmsg" id="loginErr" hidden></p>
+      <button type="button" class="btn block" id="resendBtn" hidden>ส่งอีเมลยืนยันอีกครั้ง</button>
+      <button type="submit" class="btn primary block">เข้าสู่ระบบ</button>
+      <button type="button" class="linkc" id="goForgot">ลืมรหัสผ่าน?</button>
+      <p class="center switch">ยังไม่มีบัญชี? <button type="button" class="linkc strong" id="goRegister">สมัครสมาชิก</button></p>
+    </form>
+
+    <form class="auth" id="registerForm" novalidate hidden>
+      <div class="sheet-head"><button type="button" class="text-btn back-login">‹ กลับ</button><h2>สมัครสมาชิก</h2><span class="spacer-44"></span></div>
+      <label>ชื่อเรียก (ห้ามซ้ำกับผู้อื่น)<input name="name" maxlength="20" autocomplete="nickname" autocapitalize="off" required></label>
+      <p class="fieldmsg" id="nameMsg" hidden></p>
+      <label>อีเมล (ต้องเป็นอีเมลจริง จะมีลิงก์ยืนยันส่งไป)<input name="email" type="email" autocomplete="email" autocapitalize="off" required></label>
+      <p class="fieldmsg" id="emailMsg" hidden></p>
+      <label>รหัสผ่าน (อย่างน้อย 8 ตัว)<input name="password" type="password" autocomplete="new-password" required></label>
+      <label>ยืนยันรหัสผ่าน<input name="password2" type="password" autocomplete="new-password" required></label>
+      <p class="fieldmsg" id="passMsg" hidden></p>
+      <p class="errmsg" id="registerErr" hidden></p>
+      <button type="submit" class="btn primary block" id="registerBtn">สมัครสมาชิก</button>
+      <p class="hint center">ยังไม่บันทึกข้อมูลจนกว่าชื่อและอีเมลจะไม่ซ้ำ</p>
+    </form>
+
+    <div class="auth" id="checkEmail" hidden>
+      <p class="big" aria-hidden="true">📧</p>
+      <h1>ตรวจสอบอีเมลของคุณ</h1>
+      <p class="sub">เราส่งลิงก์ยืนยันไปที่<br><b id="sentTo"></b><br>แตะลิงก์ในอีเมลเพื่อเปิดใช้บัญชี แล้วกลับมาเข้าสู่ระบบ</p>
+      <button type="button" class="btn primary block back-login">ไปหน้าเข้าสู่ระบบ</button>
+      <button type="button" class="btn block" id="resendSignup">ส่งอีเมลอีกครั้ง</button>
+      <p class="hint center">ไม่เห็นอีเมล? ดูในโฟลเดอร์ Junk/Spam</p>
+    </div>
+
+    <form class="auth" id="forgotForm" novalidate hidden>
+      <div class="sheet-head"><button type="button" class="text-btn back-login">‹ กลับ</button><h2>ลืมรหัสผ่าน</h2><span class="spacer-44"></span></div>
+      <label>อีเมลที่ใช้สมัคร<input name="email" type="email" autocomplete="email" autocapitalize="off" required></label>
+      <p class="fieldmsg" id="forgotMsg" hidden></p>
+      <button type="submit" class="btn primary block">ส่งลิงก์ตั้งรหัสใหม่</button>
+    </form>
+
+    <form class="auth" id="newPassForm" novalidate hidden>
+      <h2>ตั้งรหัสผ่านใหม่</h2>
+      <label>รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)<input name="password" type="password" autocomplete="new-password" required></label>
+      <label>ยืนยันรหัสผ่านใหม่<input name="password2" type="password" autocomplete="new-password" required></label>
+      <p class="errmsg" id="newPassErr" hidden></p>
+      <button type="submit" class="btn primary block">บันทึกรหัสใหม่</button>
+    </form>
+
+    <!-- C3 First login: bring Release 1 data in (Sprint 3) -->
+    <div class="auth" id="welcome" hidden>
+      <p class="big" aria-hidden="true">☁️</p>
+      <h1>ยินดีต้อนรับ <span id="welcomeName"></span></h1>
+      <p class="sub">บัญชีของคุณยังว่าง มีไฟล์สำรองจากแอปเดิมไหม?</p>
+      <label class="btn primary block">นำเข้าจากไฟล์สำรอง<input type="file" id="welcomeImport" accept="application/json,.json" hidden></label>
+      <button type="button" class="btn block" id="welcomeSkip">เริ่มใหม่ ไม่มีข้อมูลเดิม</button>
+      <p class="errmsg" id="welcomeErr" hidden></p>
+      <p class="hint center">นำเข้า: รายการอาหาร, อาหารของฉัน, รูป, แผน, เป้าหมาย<br>ทำทีหลังได้ใน ตั้งค่า → ข้อมูล → กู้คืนข้อมูล</p>
+    </div>
+  </section>
+  <div class="offline-bar" id="offlineBar" hidden>ไม่มีอินเทอร์เน็ต · ดูได้แต่ยังบันทึกไม่ได้</div>
   <!-- S1 Today -->
   <section class="view" id="view-today">
     <header class="topbar">
@@ -66,6 +131,13 @@
   <section class="view" id="view-settings" hidden>
     <header class="topbar"><span class="spacer-44"></span><span class="title">ตั้งค่า</span><span class="spacer-44"></span></header>
     <div class="content">
+      <p class="group-label">บัญชี</p>
+      <div class="card list">
+        <div class="acct"><div class="avatar" id="acctAvatar"></div><div><span id="acctName"></span><small id="acctEmail"></small></div></div>
+        <div class="list-row">AI วันนี้<span class="unit" id="aiToday">–</span></div>
+        <button class="list-row link danger-text" id="logoutBtn">ออกจากระบบ</button>
+      </div>
+
       <p class="group-label">เป้าหมายตั้งต้นต่อวัน (จาก TDEE ของคุณ)</p>
       <form class="card list" id="targetsForm">
         <label class="list-row">เริ่มใช้ตั้งแต่<input name="from" type="date" class="date-input" required></label>
@@ -91,14 +163,13 @@
         <button class="list-row link" id="exportBtn">สำรองข้อมูล<span class="unit" id="lastBackup"></span></button>
         <label class="list-row link">กู้คืนข้อมูล<span class="unit">เลือกไฟล์ ›</span><input type="file" id="importInput" accept="application/json,.json" hidden></label>
       </div>
-      <p class="hint warn" id="backupWarn" hidden>ยังไม่ได้สำรองข้อมูลเกิน 14 วัน iPhone อาจล้างข้อมูลเว็บที่ไม่ได้ใช้นาน แนะนำให้สำรองไว้</p>
-      <p class="hint">ข้อมูลทั้งหมดเก็บไว้ในเครื่องนี้เท่านั้น</p>
+      <p class="hint">ข้อมูลเก็บไว้บนคลาวด์ในบัญชีของคุณ เข้าสู่ระบบเครื่องไหนก็เห็นข้อมูลเดียวกัน · สำรองเป็นไฟล์เก็บไว้ได้ตามต้องการ</p>
 
       <p class="group-label">แอป</p>
       <div class="card list">
         <button class="list-row link" id="refreshAppBtn">ล้างแคช และโหลดแอปใหม่<span class="unit" id="appVersion"></span></button>
       </div>
-      <p class="hint">ใช้เมื่อแอปยังเป็นเวอร์ชันเก่า ข้อมูลอาหาร เป้าหมาย และรูปไม่หาย</p>
+      <p class="hint">ใช้เมื่อแอปยังเป็นเวอร์ชันเก่า ข้อมูลอาหาร เป้าหมาย และรูปอยู่บนคลาวด์ ไม่หาย</p>
     </div>
   </section>
 
@@ -130,7 +201,17 @@
         <img id="photoImg" alt="รูปมื้ออาหาร">
         <button type="button" class="photo-remove" id="photoRemove" aria-label="ลบรูป">✕</button>
       </div>
+      <div class="ai-box" id="aiBox" hidden>
+        <button type="button" class="btn ai-btn block" id="aiBtn">✨ ให้ AI ประเมินโภชนาการจากรูป</button>
+        <p class="ai-count" id="aiCount"></p>
+        <p class="ai-note" id="aiNote" hidden></p>
+      </div>
       <p class="scan-info" id="scanInfo" hidden></p>
+      <div class="ai-box" id="labelBox" hidden>
+        <label class="btn ai-btn block" id="labelBtn">✨ ถ่ายรูปฉลากโภชนาการ ให้ AI อ่าน<input type="file" id="labelInput" accept="image/*" hidden></label>
+        <p class="ai-count" id="labelCount"></p>
+        <p class="ai-note" id="labelNote" hidden></p>
+      </div>
       <label>ชื่ออาหาร<input name="name" required autocomplete="off" placeholder="เช่น ผัดกะเพราหมูไข่ดาว"></label>
       <div class="row">
         <label>มื้อ
@@ -265,8 +346,12 @@
   </dialog>
 
   <div class="toast" id="toast" hidden></div>
+  <div class="saving-note" id="savingNote" hidden>กำลังบันทึก…</div>
 
+  <script src="vendor/supabase.min.js"></script>
+  <script src="backend.js"></script>
   <script src="db.js"></script>
   <script src="app.js"></script>
+  <script src="auth.js"></script>
 </body>
 </html>

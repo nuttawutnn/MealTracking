@@ -9,7 +9,6 @@ const MACROS = [
   { key: 'carbs', label: 'คาร์บ', color: 'var(--carbs)' },
   { key: 'fat', label: 'ไขมัน', color: 'var(--fat)' },
 ];
-const BACKUP_WARN_DAYS = 14;
 
 const $ = (id) => document.getElementById(id);
 const dialog = $('entryDialog');
@@ -52,10 +51,31 @@ function status(eaten, target) {
   const r = eaten / target;
   return r > 1.05 ? 'over' : r >= 0.9 ? 'warn' : 'good';
 }
-function toast(msg) {
+function toast(msg, ms = 2500) {
   const t = $('toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), 2500);
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), ms);
 }
+// ---------- C2 Cloud saving and no internet (Release 2) ----------
+const saveErrMsg = (err) => (err && err.code === 'offline') || !navigator.onLine
+  ? 'บันทึกไม่สำเร็จ ไม่มีอินเทอร์เน็ต ลองใหม่อีกครั้ง' : 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง';
+DB.onSaving = (on) => { $('savingNote').hidden = !on; };
+DB.onSaveFailed = (err) => { err.shown = true; toast(saveErrMsg(err), 4000); };
+window.addEventListener('unhandledrejection', (ev) => {
+  const err = ev.reason;
+  if (!err || !err.code) return;
+  ev.preventDefault(); // expected cloud problem: the person gets a message instead of a console error
+  if (err.shown) return;
+  err.shown = true;
+  toast(err.code === 'offline' ? 'โหลดข้อมูลไม่สำเร็จ ไม่มีอินเทอร์เน็ต' : 'โหลดข้อมูลไม่สำเร็จ ลองใหม่อีกครั้ง', 4000);
+});
+function paintOnline() { $('offlineBar').hidden = navigator.onLine; }
+window.addEventListener('offline', paintOnline);
+window.addEventListener('online', () => {
+  paintOnline();
+  const on = document.querySelector('.tab.on');
+  if (on && !document.body.classList.contains('signed-out')) showView(on.dataset.view); // load what failed before
+});
+paintOnline();
 // ---------- Targets ----------
 // Default targets are periods with a start date ("from"); a day uses the latest
 // period that started on or before it. A one-day special target overrides that.
@@ -213,7 +233,7 @@ dtForm.addEventListener('submit', async (ev) => {
     toast('ตั้งเป้าหมายเฉพาะวันนี้แล้ว');
     renderToday();
   } catch (err) {
-    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+    toast(saveErrMsg(err));
   }
 });
 $('dayTargetReset').addEventListener('click', async () => {
@@ -332,7 +352,66 @@ function renderSuggestions() {
 function showPhoto(url) {
   $('photoPreview').hidden = !url;
   $('photoImg').src = url || '';
+  showAi();
 }
+
+// ---------- B1–B3 AI nutrition from the photo (Release 2, Sprint 4) ----------
+let ai = { used: null, limit: 20 };
+const AI_MSG = {
+  not_food: 'AI ไม่เห็นอาหารในรูปนี้ ลองถ่ายใหม่ หรือกรอกเอง (ไม่นับโควต้า)',
+  unsure: 'AI ไม่แน่ใจว่าเป็นอาหารอะไร ลองถ่ายให้ชัดขึ้น หรือกรอกเอง (ไม่นับโควต้า)',
+  ai_busy: 'ตอนนี้ AI มีคนใช้เยอะ ลองใหม่อีกสักครู่ (ไม่นับโควต้า)',
+  offline: 'ไม่มีอินเทอร์เน็ต ใช้ AI ไม่ได้ตอนนี้',
+  not_configured: 'AI ยังไม่พร้อมใช้งาน (ยังไม่ได้ใส่คีย์ AI)',
+  ai_failed: 'AI ประเมินไม่สำเร็จ ลองใหม่ หรือกรอกเอง (ไม่นับโควต้า)',
+};
+const aiFull = () => ai.used != null && ai.used >= ai.limit;
+function aiCountText() {
+  if (ai.used == null) return '';
+  return aiFull() ? `ใช้ AI ครบ ${ai.limit}/${ai.limit} ครั้งแล้ววันนี้ กรอกเองหรือลองใหม่พรุ่งนี้` : `ใช้ AI วันนี้ ${ai.used}/${ai.limit} ครั้ง`;
+}
+function paintAi() {
+  for (const id of ['aiCount', 'labelCount']) { $(id).textContent = aiCountText(); $(id).classList.toggle('full', aiFull()); }
+  $('aiBtn').disabled = aiFull() || $('aiBtn').classList.contains('busy');
+  $('labelBtn').classList.toggle('disabled', aiFull() || $('labelBtn').classList.contains('busy'));
+  $('labelInput').disabled = aiFull();
+}
+function setAiNote(text, ok = false) {
+  const n = $('aiNote'); n.textContent = text || ''; n.hidden = !text; n.classList.toggle('ok', ok);
+}
+async function loadAiUsage() {
+  const r = await Backend.aiUsage();
+  if (!r.error) ai = { used: r.used, limit: r.limit };
+  paintAi();
+  return r;
+}
+function showAi() {
+  const on = !!pendingPhoto && !planCtx;
+  $('aiBox').hidden = !on;
+  if (!on) { setAiNote(''); return; }
+  paintAi();
+  loadAiUsage();
+}
+function clearAiMarks() { form.querySelectorAll('.ai-filled').forEach((i) => i.classList.remove('ai-filled')); }
+$('aiBtn').addEventListener('click', async () => {
+  if (!pendingPhoto || aiFull()) return;
+  const btn = $('aiBtn');
+  btn.classList.add('busy'); btn.disabled = true; btn.textContent = '✨ AI กำลังดูรูป…';
+  setAiNote('');
+  const r = await Backend.aiEstimate(pendingPhoto.blob, 'meal');
+  btn.classList.remove('busy'); btn.textContent = '✨ ให้ AI ประเมินโภชนาการจากรูป';
+  if (r.used != null) ai = { used: r.used, limit: r.limit || 20 };
+  paintAi();
+  if (r.error) { if (r.error !== 'quota') setAiNote(AI_MSG[r.error] || AI_MSG.ai_failed); return; }
+  const x = r.result;
+  clearAiMarks();
+  if (!form.name.value.trim()) { form.name.value = x.name; form.name.classList.add('ai-filled'); }
+  form.portion.value = 1;
+  for (const k of MACRO_KEYS) { form[k].value = x[k]; form[k].classList.add('ai-filled'); }
+  updateTotalLine();
+  setAiNote(`✨ AI ประเมิน: ${x.name}${x.portion ? ` (${x.portion})` : ''}\nค่าเป็นการประมาณ โดยเฉพาะปริมาณ กรุณาตรวจและแก้ก่อนบันทึก`, true);
+});
+form.addEventListener('input', (ev) => ev.target.classList && ev.target.classList.remove('ai-filled'));
 let planCtx = null; // { date, meal } when S2 adds a new food to the week plan
 async function openDialog(entry, ctx = null) {
   form.reset();
@@ -343,6 +422,7 @@ async function openDialog(entry, ctx = null) {
   pendingPhoto = null;
   keepPhotoId = entry ? entry.photoId || null : null;
   setScanned(null);
+  clearAiMarks(); setAiNote('');
   $('dialogTitle').textContent = ctx ? 'เพิ่มในแผน' : entry ? 'แก้ไขอาหาร' : 'เพิ่มอาหาร';
   $('deleteBtn').hidden = !entry;
   $('searchBox').hidden = !!entry;
@@ -409,11 +489,46 @@ $('portionPlus').addEventListener('click', () => stepPortion(0.5));
 
 // ---------- S3 Barcode scan (ZXing on the camera, Open Food Facts for product data) ----------
 let scannedBarcode = null; // barcode of the product filled into the S2 form, saved with My foods
-function setScanned(code, info) {
+function setScanned(code, info, offerLabel = false) {
   scannedBarcode = code;
   $('scanInfo').hidden = !info;
   $('scanInfo').textContent = info || '';
+  showLabelAi(offerLabel);
 }
+
+// ---------- B4 Barcode not found → AI reads the nutrition label (Release 2, Sprint 5) ----------
+function showLabelAi(on) {
+  $('labelBox').hidden = !on;
+  setLabelNote('');
+  if (on) { paintAi(); loadAiUsage(); }
+}
+function setLabelNote(text, ok = false) {
+  const n = $('labelNote'); n.textContent = text || ''; n.hidden = !text; n.classList.toggle('ok', ok);
+}
+$('labelInput').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file || aiFull()) return;
+  const btn = $('labelBtn');
+  btn.classList.add('busy', 'disabled'); btn.firstChild.textContent = '✨ AI กำลังอ่านฉลาก…';
+  setLabelNote('');
+  let r;
+  try { r = await Backend.aiEstimate(await resizePhoto(file), 'label'); } catch { r = { error: 'ai_failed' }; }
+  btn.classList.remove('busy', 'disabled'); btn.firstChild.textContent = '✨ ถ่ายรูปฉลากโภชนาการ ให้ AI อ่าน';
+  if (r.used != null) ai = { used: r.used, limit: r.limit || 20 };
+  paintAi();
+  if (r.error) {
+    if (r.error !== 'quota') setLabelNote(r.error === 'no_label' ? 'AI อ่านฉลากโภชนาการในรูปนี้ไม่ได้ ถ่ายให้เห็นตารางโภชนาการชัด ๆ หรือกรอกเอง (ไม่นับโควต้า)' : AI_MSG[r.error] || AI_MSG.ai_failed);
+    return;
+  }
+  const x = r.result;
+  clearAiMarks();
+  if (!form.name.value.trim()) { form.name.value = x.name; form.name.classList.add('ai-filled'); }
+  form.portion.value = 1;
+  for (const k of MACRO_KEYS) { form[k].value = x[k]; form[k].classList.add('ai-filled'); }
+  updateTotalLine();
+  setLabelNote(`✨ AI อ่านฉลาก: ${x.name}${x.portion ? ` · 1 ที่ = ${x.portion}` : ''}\nตรวจตัวเลขกับฉลากก่อนบันทึก แอปจะจำบาร์โค้ดนี้ไว้ครั้งหน้า`, true);
+});
 const scanDialog = $('scanDialog');
 let scanReader = null, scanBusy = false;
 let zxingLoad = null;
@@ -535,12 +650,12 @@ async function lookupBarcode(code) {
       updateTotalLine();
       setScanned(code, f.hasNutrition
         ? `จาก Open Food Facts · ${f.basis} · ตรวจค่าก่อนบันทึก`
-        : 'พบชื่อสินค้าใน Open Food Facts แต่ไม่มีข้อมูลโภชนาการ กรุณากรอกจากฉลาก');
+        : 'พบชื่อสินค้าใน Open Food Facts แต่ไม่มีข้อมูลโภชนาการ กรุณากรอกจากฉลาก หรือให้ AI อ่านฉลาก', !f.hasNutrition);
       (f.hasNutrition ? form.portion : form.kcal).focus();
     } else {
       setScanned(code, offline
         ? `ค้นหาออนไลน์ไม่ได้ (ไม่มีเน็ต?) กรอกจากฉลากได้ แอปจะจำบาร์โค้ด ${code} ไว้ให้`
-        : `ไม่พบบาร์โค้ด ${code} ใน Open Food Facts กรอกจากฉลาก แอปจะจำไว้ครั้งหน้า`);
+        : `ไม่พบบาร์โค้ด ${code} ใน Open Food Facts กรอกจากฉลาก หรือให้ AI อ่านฉลาก แอปจะจำไว้ครั้งหน้า`, !offline);
       form.name.focus();
     }
   } catch (err) {
@@ -557,8 +672,8 @@ form.addEventListener('submit', async (ev) => {
   try {
     await saveEntry();
   } catch (err) {
-    console.error(err);
-    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+    if (!err.code) console.error(err);
+    toast(saveErrMsg(err));
   } finally {
     btn.disabled = false;
   }
@@ -993,16 +1108,12 @@ async function renderSettings() {
   const current = periodFor(periods, today);
   fillTargetForm(current, mondayOf(today));
   renderPeriods(periods, current);
+  Backend.aiUsage().then((r) => { $('aiToday').textContent = r.error ? '–' : `${r.used}/${r.limit} ครั้ง`; });
   const last = await DB.getSetting('lastBackupAt');
   const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
   $('lastBackup').textContent = last == null ? 'ยังไม่เคยสำรอง' : days === 0 ? 'ล่าสุดวันนี้' : `ล่าสุด ${days} วันที่แล้ว`;
   const foodsN = (await DB.all('foods')).length;
   $('foodsCount').textContent = foodsN ? `${foodsN} รายการ ›` : '›';
-  const hasData = (await DB.all('entries')).length > 0;
-  const warn = $('backupWarn');
-  warn.hidden = !(hasData && (last == null || days > BACKUP_WARN_DAYS));
-  warn.textContent = (last == null ? 'ยังไม่เคยสำรองข้อมูล' : `ไม่ได้สำรองข้อมูลมา ${days} วัน`) +
-    ' iPhone อาจล้างข้อมูลเว็บที่ไม่ได้ใช้นาน แนะนำให้สำรองไว้';
 }
 function fillTargetForm(p, from) {
   tForm.from.value = from;
@@ -1061,7 +1172,7 @@ $('saveTargets').addEventListener('click', async () => {
     toast(t.from === EARLIEST ? 'บันทึกเป้าหมายแล้ว' : `บันทึกเป้าหมาย${fromLabel(t.from)}แล้ว`);
     renderSettings();
   } catch (err) {
-    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+    toast(saveErrMsg(err));
   }
 });
 
@@ -1104,18 +1215,45 @@ $('exportBtn').addEventListener('click', async () => {
   }
 });
 
+// Read a backup file (Release 1 or 2). Returns the data, or null after telling the person.
+async function readBackupFile(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (!Array.isArray(data.entries)) throw new Error('bad file');
+    return data;
+  } catch {
+    toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของแอป');
+    return null;
+  }
+}
+// Add a backup to this account. Same ids are overwritten, so importing twice makes no duplicates.
+async function importBackup(data, mode = 'merge') {
+  let count = 0;
+  for (const s of DB.STORES) {
+    if (!Array.isArray(data[s])) continue;
+    if (mode === 'replace') await DB.clear(s);
+    const rows = [];
+    for (const row of data[s]) {
+      if (s === 'photos' && typeof row.image === 'string') {
+        const blob = await dataUrlToBlob(row.image);
+        row.data = await blob.arrayBuffer(); row.type = blob.type || 'image/jpeg';
+        delete row.image;
+      }
+      if (s === 'entries' && row.portion == null) row.portion = 1;
+      if (s === 'settings' && row.key === 'lastBackupAt') continue;
+      rows.push(row);
+    }
+    if (rows.length) await DB.putMany(s, rows);
+    if (s === 'entries') count = rows.length;
+  }
+  return count;
+}
 $('importInput').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
   ev.target.value = '';
   if (!file) return;
-  let data;
-  try {
-    data = JSON.parse(await file.text());
-    if (!Array.isArray(data.entries)) throw new Error('bad file');
-  } catch {
-    toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของแอป');
-    return;
-  }
+  const data = await readBackupFile(file);
+  if (!data) return;
   const rd = $('restoreDialog');
   $('restoreInfo').textContent = `พบ ${data.entries.length} รายการอาหาร` + (data.exportedAt ? ` · สำรองเมื่อ ${new Date(data.exportedAt).toLocaleDateString('th-TH')}` : '');
   rd.returnValue = '';
@@ -1123,30 +1261,18 @@ $('importInput').addEventListener('change', async (ev) => {
   rd.addEventListener('close', async () => {
     const mode = rd.returnValue;
     if (mode !== 'merge' && mode !== 'replace') return;
-    if (mode === 'replace' && !confirm('ข้อมูลเดิมในเครื่องจะถูกลบทั้งหมด ยืนยัน?')) return;
-    let count = 0;
-    for (const s of DB.STORES) {
-      if (!Array.isArray(data[s])) continue;
-      if (mode === 'replace') await DB.clear(s);
-      for (const row of data[s]) {
-        if (s === 'photos' && typeof row.image === 'string') {
-          const blob = await dataUrlToBlob(row.image);
-          row.data = await blob.arrayBuffer(); row.type = blob.type || 'image/jpeg';
-          delete row.image;
-        }
-        if (s === 'entries' && row.portion == null) row.portion = 1;
-        if (s === 'settings' && row.key === 'lastBackupAt') continue;
-        await DB.put(s, row);
-        if (s === 'entries') count++;
-      }
+    if (mode === 'replace' && !confirm('ข้อมูลเดิมในบัญชีนี้จะถูกลบทั้งหมด ยืนยัน?')) return;
+    try {
+      toast(`กู้คืน ${await importBackup(data, mode)} รายการแล้ว`);
+    } catch (err) {
+      if (!err.shown) toast(saveErrMsg(err));
     }
-    toast(`กู้คืน ${count} รายการแล้ว`);
     renderSettings();
   }, { once: true });
 });
 
-// ---------- App update: clear cached files only (IndexedDB data is kept) ----------
-const APP_VERSION = 12; // keep in step with CACHE in sw.js
+// ---------- App update: clear cached files only (the data is in the cloud) ----------
+const APP_VERSION = 16; // keep in step with CACHE in sw.js
 $('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
 $('refreshAppBtn').addEventListener('click', async () => {
   toast('กำลังล้างแคช…');
@@ -1168,4 +1294,4 @@ $('refreshAppBtn').addEventListener('click', async () => {
 
 // ---------- start ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
-showView('today');
+// The first screen is chosen in auth.js (login or Today).

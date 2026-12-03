@@ -59,6 +59,10 @@ async function newPage(opts = {}) {
   page.on('console', (m) => { if (m.type() === 'error' && !/openfoodfacts|ERR_|Failed to load resource/.test(m.text())) page.errors.push(m.text()); });
   page.on('dialog', (d) => d.accept());
   page.off_mode = 'serving';
+  // Release 2: accounts run against a fake backend (tests/fake-backend.js); the real cloud is never called.
+  if (opts.loggedOut) await ctx.addInitScript(() => { if (!localStorage.getItem('fake.users')) localStorage.setItem('fake.loggedOut', '1'); });
+  await ctx.addInitScript({ path: path.join(__dirname, 'fake-backend.js') });
+  await page.route('https://*.supabase.co/**', (route) => route.abort());
   await page.route('https://world.openfoodfacts.org/**', (route) => {
     const mode = page.off_mode;
     if (mode === 'down') return route.abort();
@@ -92,7 +96,8 @@ async function addFood(p, { name, kcal, protein = '', carbs = '', fat = '', port
 
 const SCENARIOS = [];
 const SCENARIOS_SW = new Set();
-const T = (id, type, area, title, expected, fn, opts = {}) => { SCENARIOS.push({ id, type, area, title, expected, fn }); if (opts.sw) SCENARIOS_SW.add(id); };
+const SCENARIOS_OUT = new Set();
+const T = (id, type, area, title, expected, fn, opts = {}) => { SCENARIOS.push({ id, type, area, title, expected, fn }); if (opts.sw) SCENARIOS_SW.add(id); if (opts.loggedOut) SCENARIOS_OUT.add(id); };
 
 // =====================================================================
 // UNIT TESTING: each screen / function on its own
@@ -386,6 +391,342 @@ T('UT-36', '+', 'S8 Settings', 'Clear cache and reload keeps data', 'Page reload
   return /\?v=\d+/.test(p.url()) && n === 1 && ver.startsWith('เวอร์ชัน') && `${ver}; entries kept: ${n}`;
 }, { sw: true });
 
+// ---------- Release 2, Sprint 2: accounts (A1–A5) ----------
+const fakeUsers = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('fake.users') || '[]'));
+const fakeMail = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('fake.mail') || '[]'));
+const addFakeUser = (p, u) => p.evaluate((x) => { const a = JSON.parse(localStorage.getItem('fake.users')); a.push(x); localStorage.setItem('fake.users', JSON.stringify(a)); }, u);
+async function login(p, who, password = 'password1') {
+  await p.fill('#loginForm [name=login]', who); await p.fill('#loginForm [name=password]', password);
+  await p.click('#loginForm button[type=submit]'); await wait(p, 300);
+}
+async function register(p, { name, email, password = 'abcdefgh', password2 }) {
+  await p.click('#goRegister'); await wait(p, 150);
+  await p.fill('#registerForm [name=name]', name); await p.dispatchEvent('#registerForm [name=name]', 'change');
+  await p.fill('#registerForm [name=email]', email); await p.dispatchEvent('#registerForm [name=email]', 'change');
+  await p.fill('#registerForm [name=password]', password); await p.fill('#registerForm [name=password2]', password2 ?? password);
+  await wait(p, 150);
+  await p.click('#registerBtn'); await wait(p, 300);
+}
+const inApp = async (p) => (await p.isVisible('#view-today')) && (await p.isVisible('.tabbar'));
+const onLogin = async (p) => (await p.isVisible('#loginForm')) && !(await p.isVisible('.tabbar'));
+const LOGGED_OUT = { loggedOut: true };
+// Release 2 Sprint 3: no internet = browser offline + the fake cloud refusing calls.
+async function offline(p, on) {
+  await p.evaluate((x) => (x ? localStorage.setItem('fake.offline', '1') : localStorage.removeItem('fake.offline')), on);
+  await p.context().setOffline(on);
+}
+// A Release 1 backup file: 2 entries (one with a photo), 1 food, 1 plan item, a target.
+function r1Backup() {
+  const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+  return Buffer.from(JSON.stringify({ app: 'meal-tracking', version: 2, exportedAt: '2026-12-01T10:00:00Z',
+    entries: [
+      { id: 'r1-a', date: today, time: '08:00', meal: 'breakfast', name: 'โจ๊กหมู', kcal: 300, protein: 15, carbs: 45, fat: 6, photoId: 'ph1' },
+      { id: 'r1-b', date: today, time: '12:30', meal: 'lunch', name: 'ข้าวผัด', portion: 1, kcal: 600, protein: 20, carbs: 80, fat: 20 }],
+    foods: [{ id: 'fd1', name: 'โจ๊กหมู', nameLower: 'โจ๊กหมู', kcal: 300, protein: 15, carbs: 45, fat: 6, favourite: 1, useCount: 3 }],
+    photos: [{ id: 'ph1', image: 'data:image/png;base64,' + PHOTO.toString('base64'), createdAt: 1 }],
+    plans: [{ id: 'pl1', date: today, meal: 'dinner', name: 'สลัด', portion: 1, kcal: 250, protein: 10, carbs: 20, fat: 12, done: false, order: 1 }],
+    settings: [{ key: 'targetPeriods', value: [{ from: '2026-11-01', kcal: 1800, protein: 110, carbs: 220, fat: 60 }] }, { key: 'lastBackupAt', value: 1 }],
+  }));
+}
+const cloudCount = (p, uid, t) => p.evaluate(([u, x]) => Object.keys(JSON.parse(localStorage.getItem(`fake.data.${u}.${x}`) || '{}')).length, [uid, t]);
+// A confirmed account with nothing in it yet; logs in and lands on C3.
+async function newAccount(p, name = 'Mew') {
+  await addFakeUser(p, { id: 'u-new', name, email: `${name.toLowerCase()}@example.com`, password: 'abcdefgh', confirmed: true });
+  await login(p, name, 'abcdefgh'); await wait(p, 200);
+}
+
+T('UT-37', '+', 'A1 Login', 'Log in with display name', 'Today opens; Settings → บัญชี shows ning and the email', async (p) => {
+  const before = await onLogin(p);
+  await login(p, 'Ning');
+  const ok = await inApp(p);
+  await tab(p, 'settings');
+  const acct = await text(p, '.acct');
+  return before && ok && acct.includes('ning') && acct.includes('ning@example.com') && `login screen → Today; account: ${acct}`;
+}, LOGGED_OUT);
+T('UT-38', '+', 'A1 Login', 'Log in with email', 'Today opens', async (p) => {
+  await login(p, 'NING@example.com');
+  return await inApp(p) && 'email login (any case) → Today';
+}, LOGGED_OUT);
+T('UT-39', '−', 'A1 Login', 'Wrong password, unknown name and empty fields', 'Same "ชื่อ/อีเมล หรือรหัสผ่านไม่ถูกต้อง" message; stays on login', async (p) => {
+  await login(p, 'ning', 'wrongpass'); const a = await text(p, '#loginErr');
+  await login(p, 'nobody', 'password1'); const b = await text(p, '#loginErr');
+  await login(p, '', ''); const c = await text(p, '#loginErr');
+  return a.includes('ไม่ถูกต้อง') && a === b && c.includes('กรุณากรอก') && await onLogin(p) && `${a} | ${c}`;
+}, LOGGED_OUT);
+T('UT-40', '−', 'A1 Login', 'Account whose email is not confirmed yet', 'Message asks to confirm the email; with an email login a "send again" button shows and sends', async (p) => {
+  await addFakeUser(p, { id: 'u-x', name: 'ploy', email: 'ploy@example.com', password: 'abcdefgh', confirmed: false });
+  await login(p, 'ploy', 'abcdefgh'); const a = await text(p, '#loginErr'); const btnByName = await p.isVisible('#resendBtn');
+  await login(p, 'ploy@example.com', 'abcdefgh'); const btn = await p.isVisible('#resendBtn');
+  await p.click('#resendBtn'); await wait(p, 200);
+  const sent = (await fakeMail(p)).some((m) => m.to === 'ploy@example.com');
+  return a.includes('ยืนยันอีเมล') && !btnByName && btn && sent && await onLogin(p) && `${a}; resend sent`;
+}, LOGGED_OUT);
+T('UT-41', '+', 'A2 Register', 'Register a new account', 'Name and email show ✓; A3 shows the email; account saved as not confirmed and a confirm email sent', async (p) => {
+  await p.click('#goRegister'); await wait(p, 150);
+  await p.fill('#registerForm [name=name]', 'พลอย'); await p.dispatchEvent('#registerForm [name=name]', 'change');
+  await p.fill('#registerForm [name=email]', 'ploy@example.com'); await p.dispatchEvent('#registerForm [name=email]', 'change'); await wait(p, 200);
+  const marks = `${await text(p, '#nameMsg')} ${await text(p, '#emailMsg')}`;
+  await p.fill('#registerForm [name=password]', 'abcdefgh'); await p.fill('#registerForm [name=password2]', 'abcdefgh');
+  await p.click('#registerBtn'); await wait(p, 300);
+  const shown = await p.isVisible('#checkEmail') && (await text(p, '#sentTo')) === 'ploy@example.com';
+  const u = (await fakeUsers(p)).find((x) => x.email === 'ploy@example.com');
+  const sent = (await fakeMail(p)).some((m) => m.type === 'signup' && m.to === 'ploy@example.com');
+  return marks.includes('ใช้ชื่อนี้ได้') && marks.includes('ใช้อีเมลนี้ได้') && shown && u && !u.confirmed && sent && `A3 shown; user พลอย saved unconfirmed; mail sent`;
+}, LOGGED_OUT);
+T('UT-42', '−', 'A2 Register', 'Display name already used (different case and spaces)', '"ชื่อ ... มีผู้ใช้แล้ว กรุณาเปลี่ยนชื่อ", field red, nothing saved', async (p) => {
+  await register(p, { name: '  NING ', email: 'new@example.com' });
+  const msg = await text(p, '#nameMsg'), red = await p.$eval('#registerForm [name=name]', (e) => e.classList.contains('err'));
+  return msg.includes('มีผู้ใช้แล้ว') && red && (await fakeUsers(p)).length === 1 && await p.isVisible('#registerForm') && msg;
+}, LOGGED_OUT);
+T('UT-43', '−', 'A2 Register', 'Email already used', '"อีเมลนี้มีผู้ใช้แล้ว", nothing saved', async (p) => {
+  await register(p, { name: 'newname', email: 'Ning@Example.com' });
+  const msg = await text(p, '#emailMsg');
+  return msg.includes('มีผู้ใช้แล้ว') && (await fakeUsers(p)).length === 1 && msg;
+}, LOGGED_OUT);
+T('UT-44', '−', 'A2 Register', 'Invalid name, bad email, short password, passwords differ, empty fields', 'Each shows its message; nothing saved', async (p) => {
+  await register(p, { name: 'a', email: 'x@example.com' }); const a = await text(p, '#nameMsg');
+  await p.click('#registerForm .back-login');
+  await register(p, { name: 'okname', email: 'not-an-email' }); const b = await text(p, '#emailMsg');
+  await p.click('#registerForm .back-login');
+  await register(p, { name: 'okname', email: 'ok@example.com', password: 'short' }); const c = await text(p, '#passMsg');
+  await p.click('#registerForm .back-login');
+  await register(p, { name: 'okname', email: 'ok@example.com', password: 'abcdefgh', password2: 'abcdefgX' }); const d = await text(p, '#passMsg');
+  await p.click('#registerForm .back-login');
+  await p.click('#goRegister'); await p.click('#registerBtn'); await wait(p, 200); const e = await text(p, '#registerErr');
+  const n = (await fakeUsers(p)).length;
+  return a.includes('2–20') && b.includes('อีเมลไม่ถูกต้อง') && c.includes('8') && d.includes('ไม่ตรงกัน') && e.includes('ครบ') && n === 1 && [a, b, c, d, e].join(' | ');
+}, LOGGED_OUT);
+T('UT-45', '−', 'A2 Register', '10 accounts already exist', '"จำนวนผู้ใช้เต็มแล้ว", nothing saved', async (p) => {
+  for (let i = 2; i <= 10; i++) await addFakeUser(p, { id: `u-${i}`, name: `user${i}`, email: `u${i}@example.com`, password: 'abcdefgh', confirmed: true });
+  await register(p, { name: 'eleven', email: 'u11@example.com' });
+  const msg = await text(p, '#registerErr');
+  return msg.includes('เต็ม') && (await fakeUsers(p)).length === 10 && msg;
+}, LOGGED_OUT);
+T('UT-46', '+', 'A4 Forgot password', 'Ask for a reset link', '"ถ้ามีบัญชีนี้ เราได้ส่งลิงก์..." and a reset email is sent', async (p) => {
+  await p.click('#goForgot'); await p.fill('#forgotForm [name=email]', 'ning@example.com');
+  await p.click('#forgotForm button[type=submit]'); await wait(p, 200);
+  const msg = await text(p, '#forgotMsg'), sent = (await fakeMail(p)).some((m) => m.type === 'reset' && m.to === 'ning@example.com');
+  return msg.includes('ส่งลิงก์') && sent && msg;
+}, LOGGED_OUT);
+T('UT-47', '−', 'A4 Forgot password', 'Unknown email and badly typed email', 'Unknown email gets the same message (no hint whether it exists); bad format is refused', async (p) => {
+  await p.click('#goForgot'); await p.fill('#forgotForm [name=email]', 'ning@example.com'); await p.click('#forgotForm button[type=submit]'); await wait(p, 200);
+  const known = await text(p, '#forgotMsg');
+  await p.fill('#forgotForm [name=email]', 'nobody@example.com'); await p.click('#forgotForm button[type=submit]'); await wait(p, 200);
+  const unknown = await text(p, '#forgotMsg');
+  await p.fill('#forgotForm [name=email]', 'bad'); await p.click('#forgotForm button[type=submit]'); await wait(p, 200);
+  const bad = await text(p, '#forgotMsg');
+  return known === unknown && bad.includes('ไม่ถูกต้อง') && `same message for both; bad: ${bad}`;
+}, LOGGED_OUT);
+T('UT-48', '+', 'A5 New password', 'Open the reset link and set a new password', 'A5 shows; after saving, Today opens; the new password works and the old one does not', async (p) => {
+  await p.evaluate(() => localStorage.setItem('fake.recovery', JSON.stringify('u-ning')));
+  await p.goto(`http://localhost:${PORT}/?r=1#type=recovery`); await wait(p, 300);
+  const shown = await p.isVisible('#newPassForm');
+  await p.fill('#newPassForm [name=password]', 'newpass99'); await p.fill('#newPassForm [name=password2]', 'newpass99');
+  await p.click('#newPassForm button[type=submit]'); await wait(p, 300);
+  const ok = await inApp(p);
+  await tab(p, 'settings'); await p.click('#logoutBtn'); await wait(p, 200);
+  await login(p, 'ning', 'password1'); const oldFails = await onLogin(p);
+  await login(p, 'ning', 'newpass99');
+  return shown && ok && oldFails && await inApp(p) && 'A5 → Today; old password refused, new one works';
+}, LOGGED_OUT);
+T('UT-49', '−', 'A5 New password', 'New passwords too short or different', 'Error shown, password unchanged', async (p) => {
+  await p.evaluate(() => localStorage.setItem('fake.recovery', JSON.stringify('u-ning')));
+  await p.goto(`http://localhost:${PORT}/?r=1#type=recovery`); await wait(p, 300);
+  await p.fill('#newPassForm [name=password]', 'short'); await p.fill('#newPassForm [name=password2]', 'short');
+  await p.click('#newPassForm button[type=submit]'); await wait(p, 150); const a = await text(p, '#newPassErr');
+  await p.fill('#newPassForm [name=password]', 'newpass99'); await p.fill('#newPassForm [name=password2]', 'newpass98');
+  await p.click('#newPassForm button[type=submit]'); await wait(p, 150); const b = await text(p, '#newPassErr');
+  const pw = (await fakeUsers(p))[0].password;
+  return a.includes('8') && b.includes('ไม่ตรงกัน') && pw === 'password1' && `${a} | ${b}`;
+}, LOGGED_OUT);
+T('UT-50', '+', 'C1 Settings', 'Log out', 'Login screen shows, tabs hidden; after reload it is still the login screen', async (p) => {
+  await tab(p, 'settings'); await p.click('#logoutBtn'); await wait(p, 200);
+  const a = await onLogin(p);
+  await p.reload(); await wait(p, 300);
+  return a && await onLogin(p) && 'logged out, stays out after reload';
+});
+T('UT-51', '−', 'A2 Register', 'No internet while registering', '"ไม่มีอินเทอร์เน็ต" message, nothing saved', async (p) => {
+  await p.evaluate(() => localStorage.setItem('fake.offline', '1'));
+  await register(p, { name: 'offline', email: 'off@example.com' });
+  const msg = await text(p, '#registerErr');
+  return msg.includes('อินเทอร์เน็ต') && (await fakeUsers(p)).length === 1 && msg;
+}, LOGGED_OUT);
+
+// ---------- Release 2, Sprint 3: cloud data (C1–C3) ----------
+T('UT-52', '+', 'C3 First login', 'A new, empty account is offered the import once; "Start fresh" opens Today', 'Welcome shows with the person\'s name; after Start fresh and a reload it does not show again', async (p) => {
+  await newAccount(p);
+  const w = await p.isVisible('#welcome'); const hi = await text(p, '#welcome h1'); const tabs = await p.isVisible('.tabbar');
+  await p.click('#welcomeSkip'); await wait(p, 300); const a = await inApp(p);
+  await p.reload(); await wait(p, 500);
+  return w && hi.includes('Mew') && !tabs && a && await inApp(p) && !(await p.isVisible('#welcome')) && `"${hi}" → Today; not shown after reload`;
+}, LOGGED_OUT);
+T('UT-53', '+', 'C3 First login', 'Import a Release 1 backup on first login', 'Today shows the 2 entries, the photo and the target; My foods, Plan and targets come too', async (p) => {
+  await newAccount(p);
+  await p.setInputFiles('#welcomeImport', { name: 'backup.json', mimeType: 'application/json', buffer: r1Backup() }); await wait(p, 1200);
+  const t = await text(p, '#toast'); const a = await inApp(p);
+  const meals = await text(p, '#meals'); const thumb = await p.isVisible('img.thumb'); const ring = await text(p, '.ring');
+  const n = await Promise.all(['entries', 'foods', 'photos', 'plans'].map((x) => cloudCount(p, 'u-new', x)));
+  const lastBackup = await p.evaluate(() => DB.getSetting('lastBackupAt'));
+  return a && t.includes('นำเข้า 2') && meals.includes('โจ๊กหมู') && meals.includes('ข้าวผัด') && thumb && ring.includes('1,800')
+    && n.join() === '2,1,1,1' && lastBackup == null && `${t}; cloud rows entries/foods/photos/plans = ${n.join('/')}`;
+}, LOGGED_OUT);
+T('UT-54', '+', 'C1 Settings', 'Importing the same backup again (merge) makes no duplicates', 'Still 2 entries, 1 food, 1 photo, 1 plan item', async (p) => {
+  await newAccount(p);
+  await p.setInputFiles('#welcomeImport', { name: 'backup.json', mimeType: 'application/json', buffer: r1Backup() }); await wait(p, 1200);
+  await tab(p, 'settings');
+  await p.setInputFiles('#importInput', { name: 'backup.json', mimeType: 'application/json', buffer: r1Backup() }); await wait(p, 300);
+  await p.click('#restoreDialog button[value=merge]'); await wait(p, 1200);
+  const n = await Promise.all(['entries', 'foods', 'photos', 'plans'].map((x) => cloudCount(p, 'u-new', x)));
+  return n.join() === '2,1,1,1' && `after 2 imports: ${n.join('/')}`;
+}, LOGGED_OUT);
+T('UT-55', '−', 'C3 First login', 'Choose a file that is not a backup', '"ไม่ใช่ไฟล์สำรอง" message, still on the welcome screen, nothing saved', async (p) => {
+  await newAccount(p);
+  await p.setInputFiles('#welcomeImport', { name: 'notes.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":1}') }); await wait(p, 400);
+  const t = await text(p, '#toast');
+  return t.includes('ไม่ใช่ไฟล์สำรอง') && await p.isVisible('#welcome') && (await cloudCount(p, 'u-new', 'entries')) === 0 && t;
+}, LOGGED_OUT);
+T('UT-56', '−', 'C3 First login', 'Import with no internet', 'Message says no internet and that importing again is safe; still on welcome; nothing saved', async (p) => {
+  await newAccount(p);
+  await offline(p, true);
+  await p.setInputFiles('#welcomeImport', { name: 'backup.json', mimeType: 'application/json', buffer: r1Backup() }); await wait(p, 800);
+  const m = await text(p, '#welcomeErr'); const bar = await p.isVisible('#offlineBar');
+  await offline(p, false);
+  return bar && m.includes('ไม่มีอินเทอร์เน็ต') && await p.isVisible('#welcome') && (await cloudCount(p, 'u-new', 'entries')) === 0 && m;
+}, LOGGED_OUT);
+T('UT-57', '+', 'C3 First login', 'An account that already has data goes straight to Today', 'No welcome screen', async (p) => {
+  await p.evaluate(() => localStorage.setItem('fake.data.u-ning.entries', JSON.stringify({ x: { id: 'x', date: '2026-11-01', meal: 'lunch', name: 'x', kcal: 1 } })));
+  await login(p, 'ning'); await wait(p, 300);
+  return await inApp(p) && !(await p.isVisible('#welcome')) && 'Today';
+}, { loggedOut: true });
+T('UT-58', '−', 'C2 No internet', 'Save a food with no internet', 'Red bar shows; "บันทึกไม่สำเร็จ ไม่มีอินเทอร์เน็ต" message; sheet stays open; nothing saved; Today still shows earlier food', async (p) => {
+  await addFood(p, { name: 'ก่อนเน็ตหลุด', kcal: 100 });
+  await offline(p, true); await wait(p, 200);
+  const bar = await text(p, '#offlineBar');
+  await p.click('#addBtn'); await wait(p);
+  await p.fill('#entryForm [name=name]', 'ตอนเน็ตหลุด'); await p.fill('#entryForm [name=kcal]', '200'); await p.click('#entryForm button[type=submit]'); await wait(p, 600);
+  const t = await text(p, '#toast'); const open = await p.evaluate(() => document.getElementById('entryDialog').open);
+  await p.click('#cancelBtn'); await wait(p);
+  const meals = await text(p, '#meals'); const n = await cloudCount(p, 'u-ning', 'entries');
+  await offline(p, false);
+  return bar.includes('ไม่มีอินเทอร์เน็ต') && t.includes('บันทึกไม่สำเร็จ') && t.includes('อินเทอร์เน็ต') && open && meals.includes('ก่อนเน็ตหลุด') && !meals.includes('ตอนเน็ตหลุด') && n === 1
+    && `bar "${bar}", toast "${t}"`;
+});
+T('UT-59', '+', 'C2 No internet', 'Internet comes back: the bar goes and saving works', 'Bar hidden; the food saves and shows on Today', async (p) => {
+  await offline(p, true); await wait(p, 200); const a = await p.isVisible('#offlineBar');
+  await offline(p, false); await wait(p, 300); const b = await p.isVisible('#offlineBar');
+  await addFood(p, { name: 'เน็ตกลับมา', kcal: 120 });
+  return a && !b && (await text(p, '#meals')).includes('เน็ตกลับมา') && (await cloudCount(p, 'u-ning', 'entries')) === 1 && 'bar on → off; saved';
+});
+T('UT-60', '+', 'C1 Settings', 'Settings no longer shows the 14-day backup warning and says data is in the cloud', 'No warning; cloud note shown', async (p) => {
+  await addFood(p, { name: 'x', kcal: 1 });
+  await tab(p, 'settings'); const body = await text(p, '#view-settings');
+  return !body.includes('14 วัน') && !body.includes('iPhone อาจล้าง') && body.includes('คลาวด์') && 'cloud note, no warning';
+});
+
+// ---------- Release 2, Sprint 4: AI nutrition from a photo (B1–B3) ----------
+const setAi = (p, mode, used) => p.evaluate(([m, u]) => { if (m) localStorage.setItem('fake.ai', m); if (u != null) localStorage.setItem('fake.aiUsed', String(u)); }, [mode, used]);
+const aiCalls = async (p) => (await fakeMail(p)).filter((m) => m.type === 'ai').length;
+async function photoSheet(p) {
+  await p.click('#addBtn'); await wait(p);
+  await p.setInputFiles('#photoInput', { name: 'meal.png', mimeType: 'image/png', buffer: PHOTO }); await wait(p, 400);
+}
+const vals = (p) => p.evaluate(() => ['name', 'kcal', 'protein', 'carbs', 'fat'].map((n) => document.querySelector(`#entryForm [name=${n}]`).value).join('|'));
+T('UT-61', '+', 'B1/B2 Add food + AI', 'Take a photo and let AI estimate', 'Counter 0/20 → 1/20; name and values filled and tinted; note says it is an estimate; saving logs 650 kcal', async (p) => {
+  await photoSheet(p);
+  const before = await text(p, '#aiCount');
+  await p.click('#aiBtn'); await wait(p, 400);
+  const v = await vals(p); const note = await text(p, '#aiNote'); const after = await text(p, '#aiCount');
+  const tinted = await p.$$eval('#entryForm .ai-filled', (x) => x.length);
+  await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  const meals = await text(p, '#meals');
+  return before.includes('0/20') && after.includes('1/20') && v === 'ผัดกะเพราหมูสับไข่ดาว|650|28|70|28' && tinted === 5 && note.includes('ประมาณ')
+    && meals.includes('ผัดกะเพรา') && meals.includes('650') && `${before} → ${after}; ${v}`;
+});
+T('UT-62', '−', 'B3 AI quota', '20 AI answers already used today', 'Button disabled; "ใช้ AI ครบ 20/20 ครั้งแล้ววันนี้" message; no AI call; values can still be typed', async (p) => {
+  await setAi(p, 'ok', 20); await photoSheet(p);
+  const dis = await p.isDisabled('#aiBtn'); const msg = await text(p, '#aiCount');
+  await p.click('#aiBtn', { force: true }); await wait(p, 300);
+  await p.fill('#entryForm [name=name]', 'กรอกเอง'); await p.fill('#entryForm [name=kcal]', '400'); await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  return dis && msg.includes('ครบ 20/20') && (await aiCalls(p)) === 0 && (await text(p, '#meals')).includes('กรอกเอง') && msg;
+});
+T('UT-63', '−', 'B2 AI answer', 'Photo is not food', 'Message says no food seen and not counted; counter stays 0/20; fields stay empty', async (p) => {
+  await setAi(p, 'not_food'); await photoSheet(p);
+  await p.click('#aiBtn'); await wait(p, 400);
+  const note = await text(p, '#aiNote'); const c = await text(p, '#aiCount');
+  return note.includes('ไม่เห็นอาหาร') && note.includes('ไม่นับโควต้า') && c.includes('0/20') && (await vals(p)) === '||||' && note;
+});
+T('UT-64', '−', 'B2 AI answer', 'AI unsure, or AI busy', 'Each shows its own message; neither is counted', async (p) => {
+  await setAi(p, 'unsure'); await photoSheet(p);
+  await p.click('#aiBtn'); await wait(p, 400); const a = await text(p, '#aiNote');
+  await setAi(p, 'busy'); await p.click('#aiBtn'); await wait(p, 400); const b = await text(p, '#aiNote');
+  const c = await text(p, '#aiCount');
+  return a.includes('ไม่แน่ใจ') && b.includes('คนใช้เยอะ') && c.includes('0/20') && `${a} / ${b}`;
+});
+T('UT-65', '−', 'B2 AI answer', 'No internet when pressing the AI button', '"ไม่มีอินเทอร์เน็ต ใช้ AI ไม่ได้" message; nothing filled', async (p) => {
+  await photoSheet(p);
+  await offline(p, true); await p.click('#aiBtn'); await wait(p, 400);
+  const note = await text(p, '#aiNote'); await offline(p, false);
+  return note.includes('ไม่มีอินเทอร์เน็ต') && (await vals(p)) === '||||' && note;
+});
+T('UT-66', '+', 'B1 Add food + AI', 'The AI button appears only with a new photo', 'No AI box without a photo or after removing the photo', async (p) => {
+  await p.click('#addBtn'); await wait(p); const a = await p.isVisible('#aiBox');
+  await p.setInputFiles('#photoInput', { name: 'meal.png', mimeType: 'image/png', buffer: PHOTO }); await wait(p, 400); const b = await p.isVisible('#aiBox');
+  await p.click('#photoRemove'); await wait(p); const c = await p.isVisible('#aiBox');
+  return !a && b && !c && 'hidden → shown with photo → hidden after ✕';
+});
+T('UT-67', '+', 'B2 AI answer', 'A name typed first is kept; editing a value removes the AI tint', 'Name stays "ข้าวกะเพรา"; kcal edited to 500 is no longer tinted', async (p) => {
+  await photoSheet(p);
+  await p.fill('#entryForm [name=name]', 'ข้าวกะเพรา');
+  await p.click('#aiBtn'); await wait(p, 400);
+  await p.fill('#entryForm [name=kcal]', '500');
+  const name = await p.inputValue('#entryForm [name=name]');
+  const kcalTint = await p.$eval('#entryForm [name=kcal]', (i) => i.classList.contains('ai-filled'));
+  const protTint = await p.$eval('#entryForm [name=protein]', (i) => i.classList.contains('ai-filled'));
+  return name === 'ข้าวกะเพรา' && !kcalTint && protTint && 'name kept; kcal untinted after edit';
+});
+
+// ---------- Release 2, Sprint 5: barcode not found → AI reads the label (B4) ----------
+async function scanCode(p, code) {
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new Error('x')); });
+  await p.click('#scanBtn'); await wait(p); await p.fill('#scanCode', code); await p.click('#scanLookup'); await wait(p, 500);
+}
+const labelPhoto = (p) => p.setInputFiles('#labelInput', { name: 'label.png', mimeType: 'image/png', buffer: PHOTO });
+T('UT-68', '+', 'B4 Barcode + AI label', 'Barcode not found: AI reads the label photo', 'Label button with 0/20; values per serving filled and tinted; note shows the serving; saved food keeps the barcode', async (p) => {
+  p.off_mode = 'missing';
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  const box = await p.isVisible('#labelBox'); const c0 = await text(p, '#labelCount');
+  await labelPhoto(p); await wait(p, 500);
+  const v = await vals(p); const note = await text(p, '#labelNote'); const c1 = await text(p, '#labelCount');
+  await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  const f = (await p.evaluate(() => DB.all('foods')))[0];
+  return box && c0.includes('0/20') && c1.includes('1/20') && v === 'เวเฟอร์ช็อกโกแลต|160|2|19|8.5' && note.includes('1 ซอง (30 g)')
+    && f && f.barcode === '8850039719112' && f.kcal === 160 && `${v}; ${note.split('\n')[0]}; barcode saved`;
+});
+T('UT-69', '−', 'B4 Barcode + AI label', 'Label photo the AI cannot read', 'Message asks for a clearer label photo; not counted; fields stay empty', async (p) => {
+  p.off_mode = 'missing'; await setAi(p, 'no_label');
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  await labelPhoto(p); await wait(p, 500);
+  const note = await text(p, '#labelNote');
+  return note.includes('อ่านฉลาก') && note.includes('ไม่นับโควต้า') && (await text(p, '#labelCount')).includes('0/20') && (await vals(p)) === '||||' && note;
+});
+T('UT-70', '−', 'B4 Barcode + AI label', 'AI quota used up when a barcode is not found', 'Label button greyed out; "ครบ 20/20" message; choosing a file makes no AI call', async (p) => {
+  p.off_mode = 'missing'; await setAi(p, 'ok', 20);
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  const off = await p.$eval('#labelBtn', (b) => b.classList.contains('disabled')); const msg = await text(p, '#labelCount');
+  await p.evaluate(() => { document.getElementById('labelInput').disabled = false; }); await labelPhoto(p); await wait(p, 400);
+  return off && msg.includes('ครบ 20/20') && (await aiCalls(p)) === 0 && msg;
+});
+T('UT-71', '+', 'B4 Barcode + AI label', 'The label button only appears when the label is needed', 'Hidden when Open Food Facts has the nutrition and when the lookup had no internet; shown when the product has no nutrition', async (p) => {
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850999220000'); const found = await p.isVisible('#labelBox');
+  await p.click('#cancelBtn'); await wait(p);
+  p.off_mode = 'down'; await p.click('#addBtn'); await wait(p); await scanCode(p, '0012345678905'); const off = await p.isVisible('#labelBox');
+  await p.click('#cancelBtn'); await wait(p);
+  await p.route('https://world.openfoodfacts.org/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' },
+    body: JSON.stringify({ status: 1, product: { product_name: 'ขนมไม่มีข้อมูล', nutriments: {} } }) }));
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8851234567892'); const noNutr = await p.isVisible('#labelBox');
+  return !found && !off && noNutr && 'found: hidden · offline: hidden · no nutrition: shown';
+});
+
 // =====================================================================
 // SYSTEM INTEGRATION TESTING: screens working together, data flowing between them
 // =====================================================================
@@ -503,7 +844,9 @@ T('SIT-11', '+', 'S8 ↔ all', 'Back up, wipe, restore (replace): every screen s
   const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#exportBtn')]);
   const file = await dl.path(); const buf = fs.readFileSync(file);
   await p.evaluate(async () => { for (const s of DB.STORES) await DB.clear(s); });
-  await p.reload(); await wait(p); const wiped = await text(p, '#meals');
+  await p.reload(); await wait(p);
+  if (await p.isVisible('#welcome')) { await p.click('#welcomeSkip'); await wait(p, 300); } // an emptied account is offered the import (C3)
+  const wiped = await text(p, '#meals');
   await tab(p, 'settings');
   await p.setInputFiles('#importInput', { name: 'backup.json', mimeType: 'application/json', buffer: buf }); await wait(p, 300);
   await p.click('#restoreDialog button[value=replace]'); await wait(p, 800);
@@ -559,18 +902,79 @@ T('SIT-16', '−', 'S8 ↔ all', 'A bad restore file leaves every screen unchang
   const counts = await p.evaluate(async () => [(await DB.all('entries')).length, (await DB.all('foods')).length, (await DB.all('plans')).length]);
   return t.includes('ไม่ใช่ไฟล์สำรอง') && meals.includes('ผัดซีอิ๊ว') && meals.includes('ต้มจืด') && ring.includes('600') && counts.join() === '1,1,1' && `${t}; data unchanged`;
 });
-T('SIT-17', '+', 'Offline (service worker)', 'After the first visit the app opens and saves with no internet', 'Offline reload shows Today; a food can be logged and appears in Summary', async (p) => {
-  await seedTarget(p);
+T('SIT-17', '−', 'C2 + service worker', 'Opening the app with no internet, then the internet comes back', 'App opens with the red no-internet bar and a load message; when back online the bar goes and the saved food appears', async (p) => {
+  await seedTarget(p); await addFood(p, { name: 'ข้าวมันไก่', kcal: 550 });
   await p.waitForFunction(async () => !!(await navigator.serviceWorker.ready).active, null, { timeout: 10000 });
   await p.reload(); await wait(p, 600);
-  await p.context().setOffline(true);
-  await p.reload(); await wait(p, 600);
-  const title = await text(p, '#dayTitle');
-  await addFood(p, { name: 'ออฟไลน์', kcal: 321 });
-  await tab(p, 'summary'); const aria = await p.getAttribute('.week-chart', 'aria-label');
-  await p.context().setOffline(false);
-  return title === 'วันนี้' && aria.includes('321 kcal') && `offline: ${title}, logged 321 kcal, Summary updated`;
+  await offline(p, true);
+  await p.reload(); await wait(p, 800);
+  const bar = await p.isVisible('#offlineBar'); const msg = await text(p, '#toast'); const title = await text(p, '#dayTitle');
+  await offline(p, false); await wait(p, 800);
+  const meals = await text(p, '#meals');
+  return bar && msg.includes('อินเทอร์เน็ต') && title === 'วันนี้' && !(await p.isVisible('#offlineBar')) && meals.includes('ข้าวมันไก่')
+    && `offline: bar + "${msg}"; online: ข้าวมันไก่ shown`;
 }, { sw: true });
+T('SIT-18', '+', 'Accounts end to end', 'Register → confirm email → log in by name → use app → log out → log in by email', 'Each step lands on the right screen; the food logged is still there after logging back in', async (p) => {
+  await register(p, { name: 'Ploy', email: 'ploy@example.com' });
+  const a = await p.isVisible('#checkEmail');
+  await p.click('#checkEmail .back-login'); await login(p, 'ploy', 'abcdefgh'); const b = await text(p, '#loginErr');
+  await p.evaluate(() => FakeBackend._confirm('ploy@example.com'));
+  await login(p, 'ploy', 'abcdefgh'); const w = await p.isVisible('#welcome');
+  await p.click('#welcomeSkip'); await wait(p, 300); const c = w && await inApp(p);
+  await addFood(p, { name: 'ส้มตำ', kcal: 200 });
+  await tab(p, 'settings'); const acct = await text(p, '.acct'); await p.click('#logoutBtn'); await wait(p, 200);
+  await login(p, 'ploy@example.com', 'abcdefgh'); await tab(p, 'today');
+  const meals = await text(p, '#meals');
+  return a && b.includes('ยืนยันอีเมล') && c && acct.includes('Ploy') && meals.includes('ส้มตำ') && 'A2 → A3 → blocked until confirmed → Today → logout → back in by email';
+}, { loggedOut: true });
+T('SIT-19', '+', 'Accounts end to end', 'Login is remembered', 'After a reload the app opens straight on Today, no login screen', async (p) => {
+  await login(p, 'ning'); const a = await inApp(p);
+  await p.reload(); await wait(p, 300);
+  return a && await inApp(p) && !(await p.isVisible('#loginForm')) && 'reload → Today';
+}, { loggedOut: true });
+
+T('SIT-20', '+', 'Accounts + cloud data', 'Each person sees only their own data', 'Ploy does not see ning\'s food; after switching back ning sees it again', async (p) => {
+  await login(p, 'ning'); await addFood(p, { name: 'ของนิ้ง', kcal: 400 });
+  await addFakeUser(p, { id: 'u-ploy', name: 'Ploy', email: 'ploy@example.com', password: 'abcdefgh', confirmed: true });
+  await tab(p, 'settings'); await p.click('#logoutBtn'); await wait(p, 200);
+  await login(p, 'Ploy', 'abcdefgh'); await p.click('#welcomeSkip'); await wait(p, 300);
+  const ploy = await text(p, '#meals');
+  await addFood(p, { name: 'ของพลอย', kcal: 200 });
+  await tab(p, 'settings'); await p.click('#logoutBtn'); await wait(p, 200);
+  await login(p, 'ning'); await wait(p, 300); const ning = await text(p, '#meals');
+  return !ploy.includes('ของนิ้ง') && ning.includes('ของนิ้ง') && !ning.includes('ของพลอย') && 'ning ↔ Ploy kept apart';
+}, { loggedOut: true });
+T('SIT-21', '+', 'Cloud data + photos', 'A food with a photo is still there after a reload (comes back from the cloud)', 'Entry and photo thumbnail show after reload; photo file is in the cloud', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.setInputFiles('#photoInput', { name: 'meal.png', mimeType: 'image/png', buffer: PHOTO }); await wait(p, 400);
+  await p.fill('#entryForm [name=name]', 'มีรูป'); await p.fill('#entryForm [name=kcal]', '300'); await p.click('#entryForm button[type=submit]'); await wait(p, 600);
+  await p.reload(); await wait(p, 600);
+  const meals = await text(p, '#meals'); const thumb = await p.isVisible('img.thumb');
+  return meals.includes('มีรูป') && thumb && (await cloudCount(p, 'u-ning', 'photos')) === 1 && 'entry + photo back after reload';
+});
+
+T('SIT-22', '+', 'AI + Today + My foods + Summary + Settings', 'An AI-estimated meal flows to every screen', 'Today, My foods and Summary show 650 kcal; Settings shows AI today 1/20; reopening the sheet starts clean', async (p) => {
+  await photoSheet(p); await p.click('#aiBtn'); await wait(p, 400);
+  await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  const meals = await text(p, '#meals');
+  await p.click('#addBtn'); await wait(p); const clean = !(await p.isVisible('#aiNote')) && (await p.$$eval('#entryForm .ai-filled', (x) => x.length)) === 0;
+  await p.click('#cancelBtn'); await wait(p);
+  await tab(p, 'summary'); const aria = await p.getAttribute('.week-chart', 'aria-label');
+  await tab(p, 'settings'); await wait(p, 300); const ai = await text(p, '#aiToday');
+  const foods = await p.evaluate(async () => (await DB.all('foods')).map((f) => `${f.name}:${f.kcal}`).join());
+  return meals.includes('650') && aria.includes('650 kcal') && ai.includes('1/20') && foods.includes('ผัดกะเพราหมูสับไข่ดาว:650') && clean && `AI today ${ai}; ${foods}`;
+});
+
+T('SIT-23', '+', 'Scan + AI label + My foods + Today', 'A label read by AI is remembered: the next scan of that barcode needs no AI', 'Second scan fills from My foods; only 1 AI call in total; both entries on Today', async (p) => {
+  p.off_mode = 'missing';
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  await labelPhoto(p); await wait(p, 500); await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  const info = await text(p, '#scanInfo'); const box = await p.isVisible('#labelBox'); const kcal = await p.inputValue('#entryForm [name=kcal]');
+  await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  const n = (await text(p, '#meals')).split('เวเฟอร์ช็อกโกแลต').length - 1;
+  return info.includes('อาหารของฉัน') && !box && kcal === '160' && (await aiCalls(p)) === 1 && n === 2 && `2nd scan: ${info}; AI calls 1; 2 entries`;
+});
 
 // ---------- run ----------
 (async () => {
@@ -583,7 +987,7 @@ T('SIT-17', '+', 'Offline (service worker)', 'After the first visit the app open
     let status = 'FAIL', actual = '';
     let page;
     try {
-      page = await newPage({ sw });
+      page = await newPage({ sw, loggedOut: SCENARIOS_OUT.has(s.id) });
       const r = await s.fn(page);
       if (page.errors.length) actual = `console errors: ${page.errors.join(' | ')}`;
       else if (r) { status = 'PASS'; actual = typeof r === 'string' ? r : 'ok'; }
