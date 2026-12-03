@@ -1,8 +1,11 @@
 # Diagnostics for the AI function: which Gemini models the key can use, whether a test call
-# works, and the latest ai-estimate log lines. Never prints the key. Run by hand.
+# works, and the latest ai-estimate log lines. Never prints the key. Runs when the AI function changes, or by hand.
 name: ai-check
 on:
   workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/ai-check.yml', 'supabase/functions/ai-estimate/**']
 permissions:
   contents: read
   pull-requests: write
