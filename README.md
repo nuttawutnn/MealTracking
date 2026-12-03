@@ -23,6 +23,7 @@ Design docs (Explore phase): requirements and the signed-off design package (scr
 - Meal photos: take or pick a photo, resized to 1080 px JPEG on the phone, shown as a thumbnail
 - Back up everything to one file (share sheet on iPhone) and restore it, merging or replacing
 - Works offline and can be added to your home screen
+- Settings → แอป: clear cached files and reload the latest version (your data stays). New releases also skip Safari's HTTP cache
 
 ## Data
 

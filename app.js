@@ -824,6 +824,27 @@ $('importInput').addEventListener('change', async (ev) => {
   }, { once: true });
 });
 
+// ---------- App update: clear cached files only (IndexedDB data is kept) ----------
+const APP_VERSION = 8; // keep in step with CACHE in sw.js
+$('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
+$('refreshAppBtn').addEventListener('click', async () => {
+  toast('กำลังล้างแคช…');
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch (err) {
+    console.warn('clear cache', err);
+  }
+  // A new URL skips Safari's cached copy of the page.
+  location.replace(`${location.pathname}?v=${Date.now()}`);
+});
+
 // ---------- start ----------
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 showView('today');
