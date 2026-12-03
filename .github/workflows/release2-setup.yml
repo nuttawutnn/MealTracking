@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           for d in supabase/functions/*/; do
             fn=$(basename "$d")
-            if npx -y supabase@latest functions deploy "$fn" --project-ref "$SUPABASE_REF" --no-verify-jwt --use-api > /tmp/fn.txt 2>&1; then
+            if npx -y supabase@latest functions deploy "$fn" --project-ref "$SUPABASE_REF" --no-verify-jwt --use-api --yes > /tmp/fn.txt 2>&1; then
               echo "- Function deployed: $fn (verify JWT off)" >> /tmp/report.txt
             else
               { echo "- Function deploy failed: $fn"; echo '```'; tail -15 /tmp/fn.txt; echo '```'; } >> /tmp/report.txt; exit 1
