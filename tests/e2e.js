@@ -59,6 +59,10 @@ async function newPage(opts = {}) {
   page.on('console', (m) => { if (m.type() === 'error' && !/openfoodfacts|ERR_|Failed to load resource/.test(m.text())) page.errors.push(m.text()); });
   page.on('dialog', (d) => d.accept());
   page.off_mode = 'serving';
+  // Release 2: accounts run against a fake backend (tests/fake-backend.js); the real cloud is never called.
+  if (opts.loggedOut) await ctx.addInitScript(() => { if (!localStorage.getItem('fake.users')) localStorage.setItem('fake.loggedOut', '1'); });
+  await ctx.addInitScript({ path: path.join(__dirname, 'fake-backend.js') });
+  await page.route('https://*.supabase.co/**', (route) => route.abort());
   await page.route('https://world.openfoodfacts.org/**', (route) => {
     const mode = page.off_mode;
     if (mode === 'down') return route.abort();
@@ -92,7 +96,8 @@ async function addFood(p, { name, kcal, protein = '', carbs = '', fat = '', port
 
 const SCENARIOS = [];
 const SCENARIOS_SW = new Set();
-const T = (id, type, area, title, expected, fn, opts = {}) => { SCENARIOS.push({ id, type, area, title, expected, fn }); if (opts.sw) SCENARIOS_SW.add(id); };
+const SCENARIOS_OUT = new Set();
+const T = (id, type, area, title, expected, fn, opts = {}) => { SCENARIOS.push({ id, type, area, title, expected, fn }); if (opts.sw) SCENARIOS_SW.add(id); if (opts.loggedOut) SCENARIOS_OUT.add(id); };
 
 // =====================================================================
 // UNIT TESTING: each screen / function on its own
@@ -386,6 +391,143 @@ T('UT-36', '+', 'S8 Settings', 'Clear cache and reload keeps data', 'Page reload
   return /\?v=\d+/.test(p.url()) && n === 1 && ver.startsWith('เวอร์ชัน') && `${ver}; entries kept: ${n}`;
 }, { sw: true });
 
+// ---------- Release 2, Sprint 2: accounts (A1–A5) ----------
+const fakeUsers = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('fake.users') || '[]'));
+const fakeMail = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('fake.mail') || '[]'));
+const addFakeUser = (p, u) => p.evaluate((x) => { const a = JSON.parse(localStorage.getItem('fake.users')); a.push(x); localStorage.setItem('fake.users', JSON.stringify(a)); }, u);
+async function login(p, who, password = 'password1') {
+  await p.fill('#loginForm [name=login]', who); await p.fill('#loginForm [name=password]', password);
+  await p.click('#loginForm button[type=submit]'); await wait(p, 300);
+}
+async function register(p, { name, email, password = 'abcdefgh', password2 }) {
+  await p.click('#goRegister'); await wait(p, 150);
+  await p.fill('#registerForm [name=name]', name); await p.dispatchEvent('#registerForm [name=name]', 'change');
+  await p.fill('#registerForm [name=email]', email); await p.dispatchEvent('#registerForm [name=email]', 'change');
+  await p.fill('#registerForm [name=password]', password); await p.fill('#registerForm [name=password2]', password2 ?? password);
+  await wait(p, 150);
+  await p.click('#registerBtn'); await wait(p, 300);
+}
+const inApp = async (p) => (await p.isVisible('#view-today')) && (await p.isVisible('.tabbar'));
+const onLogin = async (p) => (await p.isVisible('#loginForm')) && !(await p.isVisible('.tabbar'));
+const LOGGED_OUT = { loggedOut: true };
+
+T('UT-37', '+', 'A1 Login', 'Log in with display name', 'Today opens; Settings → บัญชี shows ning and the email', async (p) => {
+  const before = await onLogin(p);
+  await login(p, 'Ning');
+  const ok = await inApp(p);
+  await tab(p, 'settings');
+  const acct = await text(p, '.acct');
+  return before && ok && acct.includes('ning') && acct.includes('ning@example.com') && `login screen → Today; account: ${acct}`;
+}, LOGGED_OUT);
+T('UT-38', '+', 'A1 Login', 'Log in with email', 'Today opens', async (p) => {
+  await login(p, 'NING@example.com');
+  return await inApp(p) && 'email login (any case) → Today';
+}, LOGGED_OUT);
+T('UT-39', '−', 'A1 Login', 'Wrong password, unknown name and empty fields', 'Same "ชื่อ/อีเมล หรือรหัสผ่านไม่ถูกต้อง" message; stays on login', async (p) => {
+  await login(p, 'ning', 'wrongpass'); const a = await text(p, '#loginErr');
+  await login(p, 'nobody', 'password1'); const b = await text(p, '#loginErr');
+  await login(p, '', ''); const c = await text(p, '#loginErr');
+  return a.includes('ไม่ถูกต้อง') && a === b && c.includes('กรุณากรอก') && await onLogin(p) && `${a} | ${c}`;
+}, LOGGED_OUT);
+T('UT-40', '−', 'A1 Login', 'Account whose email is not confirmed yet', 'Message asks to confirm the email; with an email login a "send again" button shows and sends', async (p) => {
+  await addFakeUser(p, { id: 'u-x', name: 'ploy', email: 'ploy@example.com', password: 'abcdefgh', confirmed: false });
+  await login(p, 'ploy', 'abcdefgh'); const a = await text(p, '#loginErr'); const btnByName = await p.isVisible('#resendBtn');
+  await login(p, 'ploy@example.com', 'abcdefgh'); const btn = await p.isVisible('#resendBtn');
+  await p.click('#resendBtn'); await wait(p, 200);
+  const sent = (await fakeMail(p)).some((m) => m.to === 'ploy@example.com');
+  return a.includes('ยืนยันอีเมล') && !btnByName && btn && sent && await onLogin(p) && `${a}; resend sent`;
+}, LOGGED_OUT);
+T('UT-41', '+', 'A2 Register', 'Register a new account', 'Name and email show ✓; A3 shows the email; account saved as not confirmed and a confirm email sent', async (p) => {
+  await p.click('#goRegister'); await wait(p, 150);
+  await p.fill('#registerForm [name=name]', 'พลอย'); await p.dispatchEvent('#registerForm [name=name]', 'change');
+  await p.fill('#registerForm [name=email]', 'ploy@example.com'); await p.dispatchEvent('#registerForm [name=email]', 'change'); await wait(p, 200);
+  const marks = `${await text(p, '#nameMsg')} ${await text(p, '#emailMsg')}`;
+  await p.fill('#registerForm [name=password]', 'abcdefgh'); await p.fill('#registerForm [name=password2]', 'abcdefgh');
+  await p.click('#registerBtn'); await wait(p, 300);
+  const shown = await p.isVisible('#checkEmail') && (await text(p, '#sentTo')) === 'ploy@example.com';
+  const u = (await fakeUsers(p)).find((x) => x.email === 'ploy@example.com');
+  const sent = (await fakeMail(p)).some((m) => m.type === 'signup' && m.to === 'ploy@example.com');
+  return marks.includes('ใช้ชื่อนี้ได้') && marks.includes('ใช้อีเมลนี้ได้') && shown && u && !u.confirmed && sent && `A3 shown; user พลอย saved unconfirmed; mail sent`;
+}, LOGGED_OUT);
+T('UT-42', '−', 'A2 Register', 'Display name already used (different case and spaces)', '"ชื่อ ... มีผู้ใช้แล้ว กรุณาเปลี่ยนชื่อ", field red, nothing saved', async (p) => {
+  await register(p, { name: '  NING ', email: 'new@example.com' });
+  const msg = await text(p, '#nameMsg'), red = await p.$eval('#registerForm [name=name]', (e) => e.classList.contains('err'));
+  return msg.includes('มีผู้ใช้แล้ว') && red && (await fakeUsers(p)).length === 1 && await p.isVisible('#registerForm') && msg;
+}, LOGGED_OUT);
+T('UT-43', '−', 'A2 Register', 'Email already used', '"อีเมลนี้มีผู้ใช้แล้ว", nothing saved', async (p) => {
+  await register(p, { name: 'newname', email: 'Ning@Example.com' });
+  const msg = await text(p, '#emailMsg');
+  return msg.includes('มีผู้ใช้แล้ว') && (await fakeUsers(p)).length === 1 && msg;
+}, LOGGED_OUT);
+T('UT-44', '−', 'A2 Register', 'Invalid name, bad email, short password, passwords differ, empty fields', 'Each shows its message; nothing saved', async (p) => {
+  await register(p, { name: 'a', email: 'x@example.com' }); const a = await text(p, '#nameMsg');
+  await p.click('#registerForm .back-login');
+  await register(p, { name: 'okname', email: 'not-an-email' }); const b = await text(p, '#emailMsg');
+  await p.click('#registerForm .back-login');
+  await register(p, { name: 'okname', email: 'ok@example.com', password: 'short' }); const c = await text(p, '#passMsg');
+  await p.click('#registerForm .back-login');
+  await register(p, { name: 'okname', email: 'ok@example.com', password: 'abcdefgh', password2: 'abcdefgX' }); const d = await text(p, '#passMsg');
+  await p.click('#registerForm .back-login');
+  await p.click('#goRegister'); await p.click('#registerBtn'); await wait(p, 200); const e = await text(p, '#registerErr');
+  const n = (await fakeUsers(p)).length;
+  return a.includes('2–20') && b.includes('อีเมลไม่ถูกต้อง') && c.includes('8') && d.includes('ไม่ตรงกัน') && e.includes('ครบ') && n === 1 && [a, b, c, d, e].join(' | ');
+}, LOGGED_OUT);
+T('UT-45', '−', 'A2 Register', '10 accounts already exist', '"จำนวนผู้ใช้เต็มแล้ว", nothing saved', async (p) => {
+  for (let i = 2; i <= 10; i++) await addFakeUser(p, { id: `u-${i}`, name: `user${i}`, email: `u${i}@example.com`, password: 'abcdefgh', confirmed: true });
+  await register(p, { name: 'eleven', email: 'u11@example.com' });
+  const msg = await text(p, '#registerErr');
+  return msg.includes('เต็ม') && (await fakeUsers(p)).length === 10 && msg;
+}, LOGGED_OUT);
+T('UT-46', '+', 'A4 Forgot password', 'Ask for a reset link', '"ถ้ามีบัญชีนี้ เราได้ส่งลิงก์..." and a reset email is sent', async (p) => {
+  await p.click('#goForgot'); await p.fill('#forgotForm [name=email]', 'ning@example.com');
+  await p.click('#forgotForm button[type=submit]'); await wait(p, 200);
+  const msg = await text(p, '#forgotMsg'), sent = (await fakeMail(p)).some((m) => m.type === 'reset' && m.to === 'ning@example.com');
+  return msg.includes('ส่งลิงก์') && sent && msg;
+}, LOGGED_OUT);
+T('UT-47', '−', 'A4 Forgot password', 'Unknown email and badly typed email', 'Unknown email gets the same message (no hint whether it exists); bad format is refused', async (p) => {
+  await p.click('#goForgot'); await p.fill('#forgotForm [name=email]', 'ning@example.com'); await p.click('#forgotForm button[type=submit]'); await wait(p, 200);
+  const known = await text(p, '#forgotMsg');
+  await p.fill('#forgotForm [name=email]', 'nobody@example.com'); await p.click('#forgotForm button[type=submit]'); await wait(p, 200);
+  const unknown = await text(p, '#forgotMsg');
+  await p.fill('#forgotForm [name=email]', 'bad'); await p.click('#forgotForm button[type=submit]'); await wait(p, 200);
+  const bad = await text(p, '#forgotMsg');
+  return known === unknown && bad.includes('ไม่ถูกต้อง') && `same message for both; bad: ${bad}`;
+}, LOGGED_OUT);
+T('UT-48', '+', 'A5 New password', 'Open the reset link and set a new password', 'A5 shows; after saving, Today opens; the new password works and the old one does not', async (p) => {
+  await p.evaluate(() => localStorage.setItem('fake.recovery', JSON.stringify('u-ning')));
+  await p.goto(`http://localhost:${PORT}/?r=1#type=recovery`); await wait(p, 300);
+  const shown = await p.isVisible('#newPassForm');
+  await p.fill('#newPassForm [name=password]', 'newpass99'); await p.fill('#newPassForm [name=password2]', 'newpass99');
+  await p.click('#newPassForm button[type=submit]'); await wait(p, 300);
+  const ok = await inApp(p);
+  await tab(p, 'settings'); await p.click('#logoutBtn'); await wait(p, 200);
+  await login(p, 'ning', 'password1'); const oldFails = await onLogin(p);
+  await login(p, 'ning', 'newpass99');
+  return shown && ok && oldFails && await inApp(p) && 'A5 → Today; old password refused, new one works';
+}, LOGGED_OUT);
+T('UT-49', '−', 'A5 New password', 'New passwords too short or different', 'Error shown, password unchanged', async (p) => {
+  await p.evaluate(() => localStorage.setItem('fake.recovery', JSON.stringify('u-ning')));
+  await p.goto(`http://localhost:${PORT}/?r=1#type=recovery`); await wait(p, 300);
+  await p.fill('#newPassForm [name=password]', 'short'); await p.fill('#newPassForm [name=password2]', 'short');
+  await p.click('#newPassForm button[type=submit]'); await wait(p, 150); const a = await text(p, '#newPassErr');
+  await p.fill('#newPassForm [name=password]', 'newpass99'); await p.fill('#newPassForm [name=password2]', 'newpass98');
+  await p.click('#newPassForm button[type=submit]'); await wait(p, 150); const b = await text(p, '#newPassErr');
+  const pw = (await fakeUsers(p))[0].password;
+  return a.includes('8') && b.includes('ไม่ตรงกัน') && pw === 'password1' && `${a} | ${b}`;
+}, LOGGED_OUT);
+T('UT-50', '+', 'C1 Settings', 'Log out', 'Login screen shows, tabs hidden; after reload it is still the login screen', async (p) => {
+  await tab(p, 'settings'); await p.click('#logoutBtn'); await wait(p, 200);
+  const a = await onLogin(p);
+  await p.reload(); await wait(p, 300);
+  return a && await onLogin(p) && 'logged out, stays out after reload';
+});
+T('UT-51', '−', 'A2 Register', 'No internet while registering', '"ไม่มีอินเทอร์เน็ต" message, nothing saved', async (p) => {
+  await p.evaluate(() => localStorage.setItem('fake.offline', '1'));
+  await register(p, { name: 'offline', email: 'off@example.com' });
+  const msg = await text(p, '#registerErr');
+  return msg.includes('อินเทอร์เน็ต') && (await fakeUsers(p)).length === 1 && msg;
+}, LOGGED_OUT);
+
 // =====================================================================
 // SYSTEM INTEGRATION TESTING: screens working together, data flowing between them
 // =====================================================================
@@ -573,6 +715,24 @@ T('SIT-17', '+', 'Offline (service worker)', 'After the first visit the app open
 }, { sw: true });
 
 // ---------- run ----------
+T('SIT-18', '+', 'Accounts end to end', 'Register → confirm email → log in by name → use app → log out → log in by email', 'Each step lands on the right screen; the food logged is still there after logging back in', async (p) => {
+  await register(p, { name: 'Ploy', email: 'ploy@example.com' });
+  const a = await p.isVisible('#checkEmail');
+  await p.click('#checkEmail .back-login'); await login(p, 'ploy', 'abcdefgh'); const b = await text(p, '#loginErr');
+  await p.evaluate(() => FakeBackend._confirm('ploy@example.com'));
+  await login(p, 'ploy', 'abcdefgh'); const c = await inApp(p);
+  await addFood(p, { name: 'ส้มตำ', kcal: 200 });
+  await tab(p, 'settings'); const acct = await text(p, '.acct'); await p.click('#logoutBtn'); await wait(p, 200);
+  await login(p, 'ploy@example.com', 'abcdefgh'); await tab(p, 'today');
+  const meals = await text(p, '#meals');
+  return a && b.includes('ยืนยันอีเมล') && c && acct.includes('Ploy') && meals.includes('ส้มตำ') && 'A2 → A3 → blocked until confirmed → Today → logout → back in by email';
+}, { loggedOut: true });
+T('SIT-19', '+', 'Accounts end to end', 'Login is remembered', 'After a reload the app opens straight on Today, no login screen', async (p) => {
+  await login(p, 'ning'); const a = await inApp(p);
+  await p.reload(); await wait(p, 300);
+  return a && await inApp(p) && !(await p.isVisible('#loginForm')) && 'reload → Today';
+}, { loggedOut: true });
+
 (async () => {
   const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
   await new Promise((r) => server.listen(PORT, r));
@@ -583,7 +743,7 @@ T('SIT-17', '+', 'Offline (service worker)', 'After the first visit the app open
     let status = 'FAIL', actual = '';
     let page;
     try {
-      page = await newPage({ sw });
+      page = await newPage({ sw, loggedOut: SCENARIOS_OUT.has(s.id) });
       const r = await s.fn(page);
       if (page.errors.length) actual = `console errors: ${page.errors.join(' | ')}`;
       else if (r) { status = 'PASS'; actual = typeof r === 'string' ? r : 'ok'; }

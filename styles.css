@@ -221,3 +221,30 @@ dialog input[type=time], dialog input[type=date] { -webkit-appearance: none; app
 .entry.planned { cursor: default; opacity: .75; }
 .entry.planned .name div:first-child { font-style: italic; }
 .ate-btn { flex: none; border: 1px solid var(--primary); color: var(--primary); background: none; border-radius: 10px; padding: 6px 12px; font-size: 14px; min-height: 36px; cursor: pointer; }
+
+/* Release 2: accounts (A1–A5) */
+body.signed-out .tabbar, body.signed-out .fab, body.signed-out .view { display: none !important; }
+.auth-view { min-height: 100vh; padding-top: env(safe-area-inset-top); }
+.auth { max-width: 420px; margin: 0 auto; padding: 28px 24px 40px; display: flex; flex-direction: column; gap: 12px; }
+.auth[hidden] { display: none; }
+.auth .logo { width: 72px; height: 72px; border-radius: 18px; background: var(--primary); color: #fff; font-size: 38px; display: flex; align-items: center; justify-content: center; margin: 24px auto 4px; }
+.auth h1 { text-align: center; font-size: 24px; margin: 0; }
+.auth h2 { text-align: center; font-size: 18px; margin: 0; }
+.auth .sub { text-align: center; color: var(--muted); font-size: 15px; line-height: 1.6; margin: 0 0 8px; }
+.auth .sub b { color: var(--text); }
+.auth label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.auth input { font-size: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); }
+.auth input.err { border-color: var(--over); background: color-mix(in srgb, var(--over) 7%, var(--surface)); }
+.auth .btn.block { margin-bottom: 0; }
+.auth .btn[disabled] { opacity: .5; }
+.errmsg, .fieldmsg { font-size: 13px; margin: -6px 2px 0; color: var(--over); }
+.fieldmsg.ok { color: var(--good); }
+.linkc { border: 0; background: none; color: var(--primary); font-size: 15px; cursor: pointer; padding: 8px; min-height: 44px; }
+.linkc.strong { font-weight: 600; padding: 0 4px; }
+.auth .switch { color: var(--muted); font-size: 15px; margin-top: 32px; }
+.center { text-align: center; }
+.big { font-size: 56px; text-align: center; margin: 30px 0 0; }
+.acct { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+.avatar { width: 44px; height: 44px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px; flex: none; }
+.acct small { display: block; color: var(--muted); font-size: 13px; }
+.list-row.danger-text { color: var(--over); }

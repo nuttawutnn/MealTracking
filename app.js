@@ -1146,7 +1146,7 @@ $('importInput').addEventListener('change', async (ev) => {
 });
 
 // ---------- App update: clear cached files only (IndexedDB data is kept) ----------
-const APP_VERSION = 12; // keep in step with CACHE in sw.js
+const APP_VERSION = 13; // keep in step with CACHE in sw.js
 $('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
 $('refreshAppBtn').addEventListener('click', async () => {
   toast('กำลังล้างแคช…');
@@ -1168,4 +1168,4 @@ $('refreshAppBtn').addEventListener('click', async () => {
 
 // ---------- start ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
-showView('today');
+// The first screen is chosen in auth.js (login or Today).
