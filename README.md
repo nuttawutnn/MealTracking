@@ -15,6 +15,9 @@ Design docs (Explore phase): requirements and the signed-off design package (scr
 - Daily targets from your TDEE (Settings), with a calorie ring and macro bars on Today: green under 90%, amber 90–105%, red over 105%
 - Move between days with the arrows; tap the date to jump back to today
 - Tap a food to edit or delete it
+- My foods: every food you save is remembered; search as you type and pick to fill the numbers; favourites first; manage in Settings → My foods
+- Portion size: enter values per portion and how many portions (for example 1.5)
+- Meal photos: take or pick a photo, resized to 1080 px JPEG on the phone, shown as a thumbnail
 - Back up everything to one file (share sheet on iPhone) and restore it, merging or replacing
 - Works offline and can be added to your home screen
 
@@ -41,7 +44,7 @@ Then open http://localhost:8000.
 Built in sprints (SAP Activate "Realize" phase):
 
 1. Foundation: Thai UI, blue theme, tab bar, database v2, targets (done)
-2. My foods quick add, portion size, meal photos
+2. My foods quick add, portion size, meal photos (done)
 3. Barcode scan with Open Food Facts
 4. Weekly summary chart
 5. Weekly meal plan

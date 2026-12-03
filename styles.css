@@ -103,3 +103,32 @@ dialog input, dialog select { font-size: 16px; padding: 10px 12px; border: 1px s
 
 .toast { position: fixed; left: 50%; bottom: calc(var(--tabbar-h) + 90px); transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 10px 16px; border-radius: 12px; font-size: 14px; z-index: 10; max-width: 90vw; text-align: center; }
+
+/* Sprint 2: add sheet, photos, My foods */
+dialog label.photo-btn { flex: 1; flex-direction: row; gap: 6px; cursor: pointer; color: var(--text); font-size: 16px; }
+.row > .btn { flex: 1; }
+.search { font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); width: 100%; }
+.list-label { color: var(--muted); font-size: 13px; margin: 0; }
+#searchBox .list-label { margin-top: 8px; }
+.suggest { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 2px; border: 0; border-bottom: 1px solid var(--line);
+  background: none; text-align: left; font-size: 16px; color: var(--text); cursor: pointer; }
+.suggest .star { color: var(--warn); width: 18px; }
+.suggest .star.off { color: var(--line); }
+.suggest .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suggest .kc { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.suggest.new .nm { color: var(--primary); }
+.photo-preview { position: relative; border-radius: 12px; overflow: hidden; background: var(--bg); }
+.photo-preview img { display: block; width: 100%; max-height: 220px; object-fit: cover; }
+.photo-remove { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #fff; font-size: 16px; cursor: pointer; }
+.total-line { margin: 0; font-weight: 600; color: var(--text); }
+.thumb { width: 48px; height: 48px; border-radius: 10px; flex: none; object-fit: cover; background: var(--primary-soft); }
+.list-row.link-dark { cursor: pointer; }
+dialog.sheet.tall { height: 92vh; }
+.sheet-body { padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 12px; height: 100%; }
+#foodsList { overflow-y: auto; flex: 1; }
+.food-row { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); }
+.food-row .star-btn { width: 44px; height: 48px; border: 0; background: none; font-size: 20px; color: var(--warn); cursor: pointer; }
+.food-row .star-btn.off { color: var(--line); }
+.food-row .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 52px; border: 0; background: none; text-align: left; font-size: 16px; color: var(--text); cursor: pointer; }
+.food-row .open .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.food-row .open small { color: var(--muted); font-size: 13px; white-space: nowrap; }
