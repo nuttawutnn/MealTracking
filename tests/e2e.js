@@ -1,0 +1,605 @@
+// Unit Testing (UT) and System Integration Testing (SIT) for the meal app.
+// Run: node tests/e2e.js [outDir]   (needs Playwright with Chromium; no other dependencies)
+// Each scenario runs in a fresh browser profile at iPhone size (390x844), Asia/Bangkok time.
+// Open Food Facts is mocked, the camera is a fake video of an EAN-13 barcode.
+const { chromium } = require('playwright');
+const http = require('http'), fs = require('fs'), path = require('path'), os = require('os');
+
+const ROOT = path.join(__dirname, '..');
+const OUT = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'meal-tests'));
+fs.mkdirSync(OUT, { recursive: true });
+const PORT = 8790;
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+
+// ---------- fake camera: EAN-13 8850999220000 as a Y4M video ----------
+function ean13Bits(code) {
+  const L = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001', '0101111', '0111011', '0110111', '0001011'];
+  const G = ['0100111', '0110011', '0011011', '0100001', '0011101', '0111001', '0000101', '0010001', '0001001', '0010111'];
+  const R = ['1110010', '1100110', '1101100', '1000010', '1011100', '1001110', '1010000', '1000100', '1001000', '1110100'];
+  const P = ['LLLLLL', 'LLGLGG', 'LLGGLG', 'LLGGGL', 'LGLLGG', 'LGGLLG', 'LGGGLL', 'LGLGLG', 'LGLGGL', 'LGGLGL'];
+  let bits = '101';
+  for (let i = 0; i < 6; i++) bits += (P[+code[0]][i] === 'L' ? L : G)[+code[i + 1]];
+  bits += '01010';
+  for (let i = 7; i < 13; i++) bits += R[+code[i]];
+  return bits + '101';
+}
+function makeBarcodeVideo(file, code) {
+  const W = 640, H = 480, bits = ean13Bits(code), w = 4, x0 = Math.floor((W - bits.length * w) / 2);
+  const y = Buffer.alloc(W * H, 255);
+  for (let r = 160; r < 320; r++) for (let i = 0; i < bits.length; i++) if (bits[i] === '1') y.fill(0, r * W + x0 + i * w, r * W + x0 + i * w + w);
+  const uv = Buffer.alloc((W / 2) * (H / 2) * 2, 128);
+  const frames = [];
+  for (let f = 0; f < 10; f++) frames.push(Buffer.from('FRAME\n'), y, uv);
+  fs.writeFileSync(file, Buffer.concat([Buffer.from(`YUV4MPEG2 W${W} H${H} F10:1 Ip A1:1 C420jpeg\n`), ...frames]));
+}
+const VIDEO = path.join(OUT, 'barcode.y4m');
+makeBarcodeVideo(VIDEO, '8850999220000');
+
+// small JPEG-like image (PNG works for the photo input)
+const PHOTO = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMAAAAwYAQFnB4yYAAAAAElFTkSuQmCC', 'base64');
+
+const server = http.createServer((req, res) => {
+  let p = decodeURIComponent(req.url.split('?')[0]);
+  if (p === '/') p = '/index.html';
+  const f = path.join(ROOT, p);
+  if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end(); }
+  res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' });
+  fs.createReadStream(f).pipe(res);
+});
+
+// ---------- harness ----------
+const results = [];
+let browser;
+async function newPage(opts = {}) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true,
+    serviceWorkers: opts.sw ? 'allow' : 'block', timezoneId: 'Asia/Bangkok', permissions: ['camera'], acceptDownloads: true });
+  const page = await ctx.newPage();
+  page.errors = [];
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && !/openfoodfacts|ERR_|Failed to load resource/.test(m.text())) page.errors.push(m.text()); });
+  page.on('dialog', (d) => d.accept());
+  page.off_mode = 'serving';
+  await page.route('https://world.openfoodfacts.org/**', (route) => {
+    const mode = page.off_mode;
+    if (mode === 'down') return route.abort();
+    if (mode === 'missing') return route.fulfill({ status: 404, contentType: 'application/json', body: '{"status":0}' });
+    const nutr = mode === 'serving'
+      ? { 'energy-kcal_serving': 150, proteins_serving: 3.2, carbohydrates_serving: 20, fat_serving: 6.5 }
+      : { energy_100g: 1800, proteins_100g: 7, carbohydrates_100g: 60, fat_100g: 25 };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify({ status: 1, product: { product_name: 'Test Wafer', brands: 'Brand X', serving_size: '30 g', nutriments: nutr } }) });
+  });
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.waitForTimeout(300);
+  return page;
+}
+const wait = (p, ms = 250) => p.waitForTimeout(ms);
+const text = async (p, sel) => ((await p.textContent(sel)) || '').replace(/\s+/g, ' ').trim();
+const tab = async (p, view) => { await p.click(`.tab[data-view=${view}]`); await wait(p, 350); };
+const seedTarget = (p, kcal = 2000, from = '2026-11-01', extra = {}) => p.evaluate(([k, f, e]) => DB.setSetting('targetPeriods', [{ from: f, kcal: k, protein: 120, carbs: 250, fat: 65, ...e }]), [kcal, from, extra]);
+const seedEntry = (p, date, kcal, meal = 'lunch', extra = {}) => p.evaluate(([d, k, m, e]) => DB.put('entries', { id: `e-${d}-${k}-${m}`, date: d === 'today' ? todayStr() : d, time: '12:00', meal: m, name: e.name || 'อาหารทดสอบ', portion: 1, kcal: k, protein: k / 20, carbs: k / 8, fat: k / 30, ...e }), [date, kcal, meal, extra]);
+async function addFood(p, { name, kcal, protein = '', carbs = '', fat = '', portion }) {
+  await tab(p, 'today');
+  await p.click('#addBtn'); await wait(p);
+  await p.fill('#entryForm [name=name]', name);
+  await p.fill('#entryForm [name=kcal]', String(kcal));
+  if (protein !== '') await p.fill('#entryForm [name=protein]', String(protein));
+  if (carbs !== '') await p.fill('#entryForm [name=carbs]', String(carbs));
+  if (fat !== '') await p.fill('#entryForm [name=fat]', String(fat));
+  if (portion) await p.fill('#entryForm [name=portion]', String(portion));
+  await p.click('#entryForm button[type=submit]'); await wait(p, 400);
+}
+
+const SCENARIOS = [];
+const SCENARIOS_SW = new Set();
+const T = (id, type, area, title, expected, fn, opts = {}) => { SCENARIOS.push({ id, type, area, title, expected, fn }); if (opts.sw) SCENARIOS_SW.add(id); };
+
+// =====================================================================
+// UNIT TESTING: each screen / function on its own
+// =====================================================================
+T('UT-01', '+', 'S1 Today', 'Logged food updates the calorie ring and macro bars', 'Ring shows 650 / 2,000 kcal, "เหลืออีก 1,350 kcal", protein 28 / 120 g', async (p) => {
+  await seedTarget(p); await p.reload(); await wait(p);
+  await addFood(p, { name: 'กะเพราหมู', kcal: 650, protein: 28, carbs: 70, fat: 28 });
+  const ring = await text(p, '.ring'), left = await text(p, '.left'), card = await text(p, '#targetCard');
+  return [ring.includes('650') && ring.includes('2,000'), left.includes('1,350'), card.includes('28 / 120 g')].every(Boolean) && `${ring} | ${left}`;
+});
+T('UT-02', '+', 'S1 Today', 'Move between days and tap the date to come back', '‹ goes to เมื่อวาน, › twice to พรุ่งนี้, tapping the title returns to วันนี้', async (p) => {
+  await p.click('#prevDay'); await wait(p); const a = await text(p, '#dayTitle');
+  await p.click('#nextDay'); await p.click('#nextDay'); await wait(p); const b = await text(p, '#dayTitle');
+  await p.click('#dayLabel'); await wait(p); const c = await text(p, '#dayTitle');
+  return a === 'เมื่อวาน' && b === 'พรุ่งนี้' && c === 'วันนี้' && `${a} → ${b} → ${c}`;
+});
+T('UT-03', '−', 'S1 Today', 'No target set yet', 'Card shows totals and a "ตั้งเป้าหมาย" button that opens Settings', async (p) => {
+  const has = await p.isVisible('#goSettings');
+  await p.click('#goSettings'); await wait(p);
+  return has && await p.isVisible('#view-settings') && 'set-targets card shown, button opened Settings';
+});
+T('UT-04', '+', 'S1 Today', 'Set and reset a one-day special target', 'Tap card → 2,400 saved with "เฉพาะวันนี้" badge; ใช้ค่าตั้งต้น returns to 2,000', async (p) => {
+  await seedTarget(p); await p.reload(); await wait(p);
+  await p.click('#targetTap'); await wait(p);
+  await p.fill('#dayTargetForm [name=kcal]', '2400'); await p.click('#dayTargetForm button.primary'); await wait(p, 400);
+  const a = await text(p, '.ring'), badge = await text(p, '.target-top');
+  await p.click('#targetTap'); await wait(p); await p.click('#dayTargetReset'); await wait(p, 400);
+  const b = await text(p, '.ring');
+  return a.includes('2,400') && badge.includes('เฉพาะวันนี้') && b.includes('2,000') && `${a} [${badge}] → ${b}`;
+});
+T('UT-05', '−', 'S1 Today', 'Special target with empty calories', 'Not saved, dialog stays open', async (p) => {
+  await seedTarget(p); await p.reload(); await wait(p);
+  await p.click('#targetTap'); await wait(p);
+  await p.fill('#dayTargetForm [name=kcal]', ''); await p.click('#dayTargetForm button.primary'); await wait(p, 200);
+  const stillOpen = await p.evaluate(() => document.getElementById('dayTargetDialog').open);
+  const saved = await p.evaluate(async () => (await DB.getSetting('dayTargets')) || []);
+  return stillOpen && saved.length === 0 && 'empty kcal blocked, nothing saved';
+});
+T('UT-06', '+', 'S2 Add food', 'Add food with portion 1.5', 'Entry saved as 1.5 × values: 600 kcal, P 30; Today shows ×1.5', async (p) => {
+  await addFood(p, { name: 'ข้าวมันไก่', kcal: 400, protein: 20, carbs: 50, fat: 12, portion: 1.5 });
+  const e = (await p.evaluate(() => DB.all('entries')))[0];
+  return e && e.kcal === 600 && e.protein === 30 && (await text(p, '#meals')).includes('×1.5') && `kcal ${e.kcal}, P ${e.protein}, portion ${e.portion}`;
+});
+T('UT-07', '−', 'S2 Add food', 'Save with no name', 'Form not submitted, nothing saved', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.fill('#entryForm [name=kcal]', '300'); await p.click('#entryForm button[type=submit]'); await wait(p);
+  const n = (await p.evaluate(() => DB.all('entries'))).length;
+  return n === 0 && await p.evaluate(() => document.getElementById('entryDialog').open) && 'dialog stays open, 0 entries';
+});
+T('UT-08', '−', 'S2 Add food', 'Negative nutrient value', 'Not saved (field rejects negatives)', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.fill('#entryForm [name=name]', 'ผิด'); await p.fill('#entryForm [name=kcal]', '-50');
+  await p.click('#entryForm button[type=submit]'); await wait(p);
+  return (await p.evaluate(() => DB.all('entries'))).length === 0 && '0 entries saved';
+});
+T('UT-09', '−', 'S2 Add food', 'Portion 0', 'Not saved', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.fill('#entryForm [name=name]', 'ผิด'); await p.fill('#entryForm [name=kcal]', '100'); await p.fill('#entryForm [name=portion]', '0');
+  await p.click('#entryForm button[type=submit]'); await wait(p);
+  return (await p.evaluate(() => DB.all('entries'))).length === 0 && '0 entries saved';
+});
+T('UT-10', '+', 'S2 Add food', 'Edit then delete a logged food', 'Edit to 500 kcal shows on Today; delete removes it', async (p) => {
+  await addFood(p, { name: 'ผัดไทย', kcal: 450 });
+  await p.click('.entry'); await wait(p); await p.fill('#entryForm [name=kcal]', '500'); await p.click('#entryForm button[type=submit]'); await wait(p, 400);
+  const a = await text(p, '#meals');
+  await p.click('.entry'); await wait(p); await p.click('#deleteBtn'); await wait(p, 400);
+  const n = (await p.evaluate(() => DB.all('entries'))).length;
+  return a.includes('500') && n === 0 && `after edit: ${a.slice(0, 40)}… | after delete: ${n} entries`;
+});
+T('UT-11', '+', 'S2 Add food', 'Attach a meal photo', 'Photo preview shows; saved entry has a thumbnail on Today', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.setInputFiles('#photoInput', { name: 'meal.png', mimeType: 'image/png', buffer: PHOTO }); await wait(p, 500);
+  const preview = await p.isVisible('#photoPreview');
+  await p.fill('#entryForm [name=name]', 'มีรูป'); await p.fill('#entryForm [name=kcal]', '100');
+  await p.click('#entryForm button[type=submit]'); await wait(p, 600);
+  const photos = (await p.evaluate(() => DB.all('photos'))).length;
+  return preview && photos === 1 && await p.isVisible('img.thumb') && 'preview shown, 1 photo stored, thumbnail on Today';
+});
+T('UT-12', '+', 'S2 Add food', 'Pick from My foods suggestions', 'Typing "กะ" lists the saved food; tapping fills name and values', async (p) => {
+  await addFood(p, { name: 'กะเพราไก่', kcal: 550, protein: 30 });
+  await p.click('#addBtn'); await wait(p); await p.fill('#foodSearch', 'กะ'); await wait(p);
+  await p.click('.suggest[data-id]'); await wait(p);
+  const v = await p.evaluate(() => [document.querySelector('#entryForm [name=name]').value, document.querySelector('#entryForm [name=kcal]').value]);
+  return v[0] === 'กะเพราไก่' && v[1] === '550' && v.join(' / ');
+});
+T('UT-13', '+', 'S3 Scan', 'Typed barcode found in Open Food Facts (per serving)', 'Form filled: Test Wafer (Brand X), 150 kcal, note "ต่อ 1 หน่วยบริโภค (30 g)"', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(Object.assign(new Error('x'), { name: 'NotAllowedError' })); });
+  await p.click('#scanBtn'); await wait(p); await p.fill('#scanCode', '4006381333931'); await p.click('#scanLookup'); await wait(p, 500);
+  const v = await p.evaluate(() => [document.querySelector('#entryForm [name=name]').value, document.querySelector('#entryForm [name=kcal]').value]);
+  const info = await text(p, '#scanInfo');
+  return v[0] === 'Test Wafer (Brand X)' && v[1] === '150' && info.includes('30 g') && `${v.join(' / ')} | ${info}`;
+});
+T('UT-14', '+', 'S3 Scan', 'Product with only per-100 g energy in kJ', '1800 kJ converted to 430.2 kcal, note says per 100 g', async (p) => {
+  p.off_mode = '100g';
+  await p.click('#addBtn'); await wait(p);
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new Error('x')); });
+  await p.click('#scanBtn'); await wait(p); await p.fill('#scanCode', '4006381333931'); await p.click('#scanLookup'); await wait(p, 500);
+  const kcal = await p.inputValue('#entryForm [name=kcal]'); const info = await text(p, '#scanInfo');
+  return kcal === '430.2' && info.includes('100 g') && `${kcal} kcal | ${info}`;
+});
+T('UT-15', '−', 'S3 Scan', 'Barcode not in Open Food Facts', 'Message "ไม่พบบาร์โค้ด…"; after typing values and saving, the barcode is stored with the food', async (p) => {
+  p.off_mode = 'missing';
+  await p.click('#addBtn'); await wait(p);
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new Error('x')); });
+  await p.click('#scanBtn'); await wait(p); await p.fill('#scanCode', '1234567890128'); await p.click('#scanLookup'); await wait(p, 500);
+  const info = await text(p, '#scanInfo');
+  await p.fill('#entryForm [name=name]', 'นมถั่วเหลือง'); await p.fill('#entryForm [name=kcal]', '120'); await p.click('#entryForm button[type=submit]'); await wait(p, 400);
+  const f = (await p.evaluate(() => DB.all('foods')))[0];
+  return info.includes('ไม่พบบาร์โค้ด') && f && f.barcode === '1234567890128' && `${info} | saved barcode ${f.barcode}`;
+});
+T('UT-16', '−', 'S3 Scan', 'No internet while looking up', 'Message "ค้นหาออนไลน์ไม่ได้…", form left for manual entry', async (p) => {
+  p.off_mode = 'down';
+  await p.click('#addBtn'); await wait(p);
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new Error('x')); });
+  await p.click('#scanBtn'); await wait(p); await p.fill('#scanCode', '0012345678905'); await p.click('#scanLookup'); await wait(p, 500);
+  const info = await text(p, '#scanInfo');
+  return info.includes('ค้นหาออนไลน์ไม่ได้') && info;
+});
+T('UT-17', '−', 'S3 Scan', 'Barcode number too short', 'Message "เลขบาร์โค้ดสั้นเกินไป", no lookup', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new Error('x')); });
+  await p.click('#scanBtn'); await wait(p); await p.fill('#scanCode', '123'); await p.click('#scanLookup'); await wait(p, 200);
+  const t = await text(p, '#toast');
+  return t.includes('สั้นเกินไป') && await p.evaluate(() => document.getElementById('scanDialog').open) && t;
+});
+T('UT-18', '−', 'S3 Scan', 'Camera permission denied', 'Message "ไม่ได้รับอนุญาตให้ใช้กล้อง…", can still type the number', async (p) => {
+  await p.click('#addBtn'); await wait(p);
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(Object.assign(new Error('x'), { name: 'NotAllowedError' })); });
+  await p.click('#scanBtn'); await wait(p, 600);
+  const m = await text(p, '#scanMsg');
+  return m.includes('ไม่ได้รับอนุญาต') && await p.isVisible('#scanCode') && m;
+});
+T('UT-19', '+', 'S3 Scan', 'Scan a real EAN-13 barcode with the camera', 'Camera reads 8850999220000, sheet closes, form filled, camera turned off', async (p) => {
+  await p.click('#addBtn'); await wait(p); await p.click('#scanBtn');
+  await p.waitForFunction(() => !document.getElementById('scanDialog').open, null, { timeout: 15000 });
+  const info = await text(p, '#scanInfo'); const name = await p.inputValue('#entryForm [name=name]');
+  const camOff = await p.evaluate(() => !document.getElementById('scanVideo').srcObject);
+  return name === 'Test Wafer (Brand X)' && camOff && `${name} | ${info} | camera off`;
+});
+T('UT-20', '+', 'S4 Summary', 'Bar colours by target: <95% orange, 95–105% green, >105% red', '1,800 → under, 2,000 → good, 2,200 → over (target 2,000)', async (p) => {
+  await seedTarget(p);
+  const mon = await p.evaluate(() => mondayOf(todayStr()));
+  await p.evaluate(async (m) => {
+    const put = (i, k) => DB.put('entries', { id: `c${i}`, date: shiftDate(m, i), time: '12:00', meal: 'lunch', name: 'x', portion: 1, kcal: k, protein: 0, carbs: 0, fat: 0 });
+    await put(0, 1800); await put(1, 2000); await put(2, 2200);
+  }, mon);
+  await tab(p, 'summary');
+  const fills = await p.$$eval('.week-chart rect[rx]', (rs) => rs.map((r) => r.getAttribute('fill')));
+  return fills.join(',') === 'var(--under),var(--good),var(--over)' && fills.join(', ');
+});
+T('UT-21', '+', 'S4 Summary', 'Accumulated balance and kg', 'Logged 1,500 + 1,800 vs 2,000 a day: "ขาด 700 kcal ≈ 0.09 kg", กินรวม 3,300 จากเป้ารวม 4,000', async (p) => {
+  await seedTarget(p);
+  const mon = await p.evaluate(() => mondayOf(todayStr()));
+  await p.evaluate(async (m) => {
+    const put = (i, k) => DB.put('entries', { id: `b${i}`, date: shiftDate(m, i), time: '12:00', meal: 'lunch', name: 'x', portion: 1, kcal: k, protein: 0, carbs: 0, fat: 0 });
+    await put(0, 1500); await put(1, 1800);
+  }, mon);
+  await tab(p, 'summary');
+  const t = await text(p, '#weekBalance');
+  return t.includes('ขาด 700 kcal') && t.includes('≈ 0.09 kg') && t.includes('3,300') && t.includes('4,000') && t.slice(0, 90);
+});
+T('UT-22', '+', 'S4 Summary', 'Switch week / month and move back', 'Month view shows this month name; ‹ shows last month; tapping title returns', async (p) => {
+  await tab(p, 'summary');
+  await p.click('#summaryMode [data-mode=month]'); await wait(p, 400);
+  const a = await text(p, '#weekTitle'), bars = await p.$$eval('.bar-hit', (r) => r.length);
+  await p.click('#prevWeek'); await wait(p, 400); const b = await text(p, '#weekTitle');
+  await p.click('#weekLabel'); await wait(p, 400); const c = await text(p, '#weekTitle');
+  return a === 'เดือนนี้' && bars >= 28 && b === 'เดือนที่แล้ว' && c === 'เดือนนี้' && `${a} (${bars} days) → ${b} → ${c}`;
+});
+T('UT-23', '−', 'S4 Summary', 'Period with no data', 'Balance card says there is no logged day with a target', async (p) => {
+  await tab(p, 'summary');
+  const t = await text(p, '#weekBalance');
+  return t.includes('ยังไม่มีวันที่บันทึก') && t;
+});
+T('UT-24', '+', 'S5/S6 Plan', 'Add a My foods item to a plan slot', 'Picker lists favourites first; tapping adds it to today\'s lunch with its kcal', async (p) => {
+  await p.evaluate(async () => {
+    await DB.put('foods', { id: 'f1', name: 'โยเกิร์ต', nameLower: 'โยเกิร์ต', kcal: 150, protein: 15, carbs: 8, fat: 5, favourite: 0, useCount: 5 });
+    await DB.put('foods', { id: 'f2', name: 'สลัดอกไก่', nameLower: 'สลัดอกไก่', kcal: 380, protein: 35, carbs: 20, fat: 15, favourite: 1, useCount: 1 });
+  });
+  await tab(p, 'plan');
+  const today = await p.evaluate(() => todayStr());
+  await p.click(`.slot-add[data-date="${today}"][data-meal=lunch]`); await wait(p);
+  const first = await text(p, '#pickList .suggest');
+  await p.click('#pickList .suggest'); await wait(p, 400);
+  const card = await text(p, '.plan-day.today');
+  return first.includes('สลัดอกไก่') && card.includes('สลัดอกไก่') && card.includes('380') && card.slice(0, 80);
+});
+T('UT-25', '+', 'S5/S6 Plan', 'Add a new food straight into the plan', 'Add food opens in plan mode (no photo); saved to plan and My foods, not to the log', async (p) => {
+  await tab(p, 'plan');
+  const today = await p.evaluate(() => todayStr());
+  await p.click(`.slot-add[data-date="${today}"][data-meal=dinner]`); await wait(p); await p.click('#pickNew'); await wait(p);
+  const title = await text(p, '#dialogTitle'), photoHidden = await p.isHidden('#entryDialog label.photo-btn');
+  await p.fill('#entryForm [name=name]', 'ต้มยำกุ้ง'); await p.fill('#entryForm [name=kcal]', '300'); await p.click('#entryForm button[type=submit]'); await wait(p, 400);
+  const counts = await p.evaluate(async () => [(await DB.all('plans')).length, (await DB.all('foods')).length, (await DB.all('entries')).length]);
+  return title === 'เพิ่มในแผน' && photoHidden && counts.join() === '1,1,0' && `${title}; plans/foods/entries = ${counts.join('/')}`;
+});
+T('UT-26', '+', 'S5 Plan', 'Copy last week into empty slots only', 'Mon breakfast copied; Thu lunch kept (not overwritten); "คัดลอก 1 รายการ"', async (p) => {
+  await p.evaluate(async () => {
+    const mon = mondayOf(todayStr());
+    const item = (id, date, meal, name) => DB.put('plans', { id, date, meal, name, portion: 1, kcal: 100, protein: 0, carbs: 0, fat: 0, done: false, order: 1 });
+    await item('a', shiftDate(mon, -7), 'breakfast', 'ข้าวต้ม'); await item('b', shiftDate(mon, -4), 'lunch', 'เก่า');
+    await item('c', shiftDate(mon, 3), 'lunch', 'ใหม่');
+  });
+  await tab(p, 'plan'); await p.click('#copyLastWeek'); await wait(p, 500);
+  const t = await text(p, '#toast');
+  const names = await p.evaluate(async () => { const mon = mondayOf(todayStr()); return [(await DB.byIndex('plans', 'date', mon)).map((x) => x.name).join(), (await DB.byIndex('plans', 'date', shiftDate(mon, 3))).map((x) => x.name).join()]; });
+  return t.includes('คัดลอก 1') && names[0] === 'ข้าวต้ม' && names[1] === 'ใหม่' && `${t}; Mon=${names[0]}, Thu=${names[1]}`;
+});
+T('UT-27', '−', 'S5 Plan', 'Copy when last week is empty', 'Message "ไม่มีอะไรให้คัดลอก…", nothing added', async (p) => {
+  await tab(p, 'plan'); await p.click('#copyLastWeek'); await wait(p, 400);
+  const t = await text(p, '#toast'); const n = (await p.evaluate(() => DB.all('plans'))).length;
+  return t.includes('ไม่มีอะไรให้คัดลอก') && n === 0 && t;
+});
+T('UT-28', '+', 'S5 Plan', 'Remove a planned item', '✕ removes it from the slot and the day total', async (p) => {
+  await p.evaluate(() => DB.put('plans', { id: 'r1', date: todayStr(), meal: 'snack', name: 'กล้วย', portion: 1, kcal: 100, protein: 0, carbs: 0, fat: 0, done: false, order: 1 }));
+  await tab(p, 'plan'); await p.click('[data-del=r1]'); await wait(p, 400);
+  const n = (await p.evaluate(() => DB.all('plans'))).length;
+  return n === 0 && !(await text(p, '.plan-day.today')).includes('กล้วย') && 'removed';
+});
+T('UT-29', '+', 'S7 My foods', 'Search, favourite, edit and delete', 'Star moves the food to the top; edit changes kcal; delete removes it', async (p) => {
+  await p.evaluate(async () => {
+    await DB.put('foods', { id: 'a', name: 'ข้าวผัด', nameLower: 'ข้าวผัด', kcal: 500, protein: 0, carbs: 0, fat: 0, favourite: 0, useCount: 9 });
+    await DB.put('foods', { id: 'b', name: 'ข้าวต้ม', nameLower: 'ข้าวต้ม', kcal: 250, protein: 0, carbs: 0, fat: 0, favourite: 0, useCount: 1 });
+  });
+  await tab(p, 'settings'); await p.click('#openFoods'); await wait(p);
+  const before = await text(p, '#foodsList .open');
+  await p.click('[data-star=b]'); await wait(p); const afterStar = await text(p, '#foodsList .open');
+  await p.fill('#foodsSearch', 'ต้ม'); await wait(p); const search = await p.$$eval('#foodsList .open', (r) => r.length);
+  await p.click('#foodsList .open'); await wait(p); await p.fill('#foodEditForm [name=kcal]', '270'); await p.click('#foodEditForm button[type=submit]'); await wait(p, 300);
+  const kcal = (await p.evaluate(() => DB.get('foods', 'b'))).kcal;
+  await p.click('#foodsList .open'); await wait(p); await p.click('#foodDeleteBtn'); await wait(p, 300);
+  const left = (await p.evaluate(() => DB.all('foods'))).map((f) => f.id).join();
+  return before.startsWith('ข้าวผัด') && afterStar.startsWith('ข้าวต้ม') && search === 1 && kcal === 270 && left === 'a' && `top before: ข้าวผัด, after ★: ข้าวต้ม, kcal→${kcal}, left: ${left}`;
+});
+T('UT-30', '−', 'S7 My foods', 'Rename a food to a name that already exists', 'Message "มีอาหารชื่อนี้อยู่แล้ว", name unchanged', async (p) => {
+  await p.evaluate(async () => {
+    await DB.put('foods', { id: 'a', name: 'ข้าวผัด', nameLower: 'ข้าวผัด', kcal: 500, favourite: 1 });
+    await DB.put('foods', { id: 'b', name: 'ข้าวต้ม', nameLower: 'ข้าวต้ม', kcal: 250, favourite: 0 });
+  });
+  await tab(p, 'settings'); await p.click('#openFoods'); await wait(p);
+  await p.click('[data-id=b]'); await wait(p); await p.fill('#foodEditForm [name=name]', 'ข้าวผัด'); await p.click('#foodEditForm button[type=submit]'); await wait(p, 200);
+  const t = await text(p, '#toast'); const name = (await p.evaluate(() => DB.get('foods', 'b'))).name;
+  return t.includes('มีอาหารชื่อนี้อยู่แล้ว') && name === 'ข้าวต้ม' && t;
+});
+T('UT-31', '+', 'S8 Settings', 'Save targets with a From date', 'A target from next Monday is listed as ล่วงหน้า, the first one as ใช้อยู่', async (p) => {
+  await tab(p, 'settings');
+  await p.fill('#targetsForm [name=from]', '2026-11-01'); await p.fill('#targetsForm [name=kcal]', '2000'); await p.click('#saveTargets'); await wait(p, 300);
+  const next = await p.evaluate(() => shiftDate(mondayOf(todayStr()), 7));
+  await p.fill('#targetsForm [name=from]', next); await p.fill('#targetsForm [name=kcal]', '2100'); await p.click('#saveTargets'); await wait(p, 300);
+  const list = await text(p, '#periodsList');
+  return list.includes('ล่วงหน้า') && list.includes('ใช้อยู่') && list.includes('2,100') && list;
+});
+T('UT-32', '−', 'S8 Settings', 'Save targets without calories, or with a negative value', 'Messages "กรุณาใส่เป้าหมายแคลอรี่" and "ค่าต้องไม่ติดลบ"; nothing saved', async (p) => {
+  await tab(p, 'settings');
+  await p.fill('#targetsForm [name=kcal]', ''); await p.click('#saveTargets'); await wait(p, 200); const a = await text(p, '#toast');
+  await p.fill('#targetsForm [name=kcal]', '2000'); await p.fill('#targetsForm [name=protein]', '-5'); await p.click('#saveTargets'); await wait(p, 200); const b = await text(p, '#toast');
+  const saved = await p.evaluate(() => DB.getSetting('targetPeriods'));
+  return a.includes('กรุณาใส่เป้าหมายแคลอรี่') && b.includes('ไม่ติดลบ') && !(saved && saved.length) && `${a} | ${b}`;
+});
+T('UT-33', '+', 'S8 Settings', 'Delete a target period', 'Period disappears from the list', async (p) => {
+  await p.evaluate(() => DB.setSetting('targetPeriods', [{ from: '2026-11-01', kcal: 2000 }, { from: '2026-12-01', kcal: 2100 }]));
+  await tab(p, 'settings'); await p.click('[data-del="2026-12-01"]'); await wait(p, 300);
+  const list = await text(p, '#periodsList');
+  return !list.includes('2,100') && list.includes('2,000') && list;
+});
+T('UT-34', '+', 'S8 Settings', 'Back up all data to one file', 'File contains entries, foods, photos, plans and settings; "ล่าสุดวันนี้" shown', async (p) => {
+  await seedEntry(p, 'today', 500);
+  await p.evaluate(async () => { await DB.put('foods', { id: 'f', name: 'x', nameLower: 'x', kcal: 1 }); await DB.put('plans', { id: 'p', date: todayStr(), meal: 'lunch', name: 'x', kcal: 1 }); });
+  await tab(p, 'settings');
+  await p.evaluate(() => { navigator.canShare = undefined; });
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#exportBtn')]);
+  const data = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
+  await wait(p, 300);
+  const keys = ['entries', 'foods', 'photos', 'plans', 'settings'].filter((k) => Array.isArray(data[k]));
+  return keys.length === 5 && data.entries.length === 1 && (await text(p, '#lastBackup')).includes('วันนี้') && `stores: ${keys.join(', ')}`;
+});
+T('UT-35', '−', 'S8 Settings', 'Restore a file that is not a backup', 'Message "ไฟล์นี้ไม่ใช่ไฟล์สำรองของแอป"; data unchanged', async (p) => {
+  await seedEntry(p, 'today', 500);
+  await tab(p, 'settings');
+  await p.setInputFiles('#importInput', { name: 'x.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":1}') }); await wait(p, 300);
+  const t = await text(p, '#toast'); const n = (await p.evaluate(() => DB.all('entries'))).length;
+  return t.includes('ไม่ใช่ไฟล์สำรอง') && n === 1 && t;
+});
+T('UT-36', '+', 'S8 Settings', 'Clear cache and reload keeps data', 'Page reloads with ?v=…, version shown, entries still there', async (p) => {
+  await seedEntry(p, 'today', 500);
+  await tab(p, 'settings');
+  const ver = await text(p, '#appVersion');
+  await Promise.all([p.waitForNavigation(), p.click('#refreshAppBtn')]); await wait(p, 400);
+  const n = (await p.evaluate(() => DB.all('entries'))).length;
+  return /\?v=\d+/.test(p.url()) && n === 1 && ver.startsWith('เวอร์ชัน') && `${ver}; entries kept: ${n}`;
+}, { sw: true });
+
+// =====================================================================
+// SYSTEM INTEGRATION TESTING: screens working together, data flowing between them
+// =====================================================================
+T('SIT-01', '+', 'S8 → S1, S4, S5', 'Default target set in Settings is used on Today, Summary and Plan', 'All three show 1,900 kcal as the target', async (p) => {
+  await tab(p, 'settings');
+  await p.fill('#targetsForm [name=from]', '2026-11-01'); await p.fill('#targetsForm [name=kcal]', '1900'); await p.click('#saveTargets'); await wait(p, 300);
+  await tab(p, 'today'); const a = await text(p, '.ring');
+  await seedEntry(p, 'today', 1000); await tab(p, 'summary'); const b = await p.getAttribute('.week-chart', 'aria-label');
+  await tab(p, 'plan'); const c = await text(p, '.plan-day.today .kc');
+  return a.includes('1,900') && b.includes('เป้า 1,900') && c.includes('1,900') && `Today: ${a} | Summary: …${b.slice(-22)} | Plan: ${c}`;
+});
+T('SIT-02', '+', 'S1 → S4, S5', 'One-day special target set on Today is used by Summary and Plan for that day only', 'Today 2,500 special; Summary bar target 2,500 today, other days 2,000; Plan header 2,500', async (p) => {
+  await seedTarget(p); await seedEntry(p, 'today', 2400);
+  const y = await p.evaluate(() => shiftDate(todayStr(), -1)); await seedEntry(p, y, 1500);
+  await p.reload(); await wait(p);
+  await p.click('#targetTap'); await wait(p); await p.fill('#dayTargetForm [name=kcal]', '2500'); await p.click('#dayTargetForm button.primary'); await wait(p, 400);
+  await tab(p, 'summary'); const aria = await p.getAttribute('.week-chart', 'aria-label');
+  await tab(p, 'plan'); const plan = await text(p, '.plan-day.today .kc');
+  return aria.includes('2,400 kcal เป้า 2,500') && aria.includes('1,500 kcal เป้า 2,000') && plan.includes('2,500') && `${aria} | Plan: ${plan}`;
+});
+T('SIT-03', '+', 'S8 → S1, S4', 'Target changes mid-period; past days keep their old target', 'Days before the new From date use 2,000, days from it use 2,200; balance uses each day\'s own', async (p) => {
+  const t = await p.evaluate(() => todayStr());
+  const y = await p.evaluate(() => shiftDate(todayStr(), -1));
+  await p.evaluate(([today]) => DB.setSetting('targetPeriods', [{ from: '2026-11-01', kcal: 2000 }, { from: today, kcal: 2200 }]), [t]);
+  await seedEntry(p, y, 2000); await seedEntry(p, 'today', 2200);
+  await p.reload(); await wait(p);
+  const todayRing = await text(p, '.ring');
+  await p.click('#prevDay'); await wait(p); const yRing = await text(p, '.ring');
+  await tab(p, 'summary'); await p.click('#summaryMode [data-mode=month]'); await wait(p, 400);
+  const bal = await text(p, '.balance');
+  const sameMonth = y.slice(0, 7) === t.slice(0, 7);
+  return todayRing.includes('2,200') && yRing.includes('2,000') && (!sameMonth || bal.includes('0 kcal')) && `today ${todayRing} | yesterday ${yRing} | month balance ${bal}`;
+});
+T('SIT-04', '+', 'S2 → S1, S7, S4', 'A food logged in Add food appears on Today, in My foods and in Summary', 'Today total 700; My foods has the food (used 1×); Summary bar 700 and balance −1,300', async (p) => {
+  await seedTarget(p); await p.reload(); await wait(p);
+  await addFood(p, { name: 'ข้าวขาหมู', kcal: 700, protein: 30 });
+  const ring = await text(p, '.ring');
+  await tab(p, 'settings'); const foods = await text(p, '#foodsCount');
+  await p.click('#openFoods'); await wait(p); const list = await text(p, '#foodsList'); await p.click('#foodsClose');
+  await tab(p, 'summary'); const aria = await p.getAttribute('.week-chart', 'aria-label'); const bal = await text(p, '.balance');
+  return ring.includes('700') && list.includes('ข้าวขาหมู') && aria.includes('700 kcal') && bal.includes('ขาด 1,300') && `Today ${ring} | My foods ${foods} | Summary ${bal}`;
+});
+T('SIT-05', '+', 'S2 → S1, S4', 'Editing and deleting a log entry updates Today and Summary', 'After edit 900 → Summary 900; after delete Summary shows no data', async (p) => {
+  await seedTarget(p); await p.reload(); await wait(p);
+  await addFood(p, { name: 'พิซซ่า', kcal: 800 });
+  await p.click('.entry'); await wait(p); await p.fill('#entryForm [name=kcal]', '900'); await p.click('#entryForm button[type=submit]'); await wait(p, 400);
+  await tab(p, 'summary'); const a = await p.getAttribute('.week-chart', 'aria-label');
+  await tab(p, 'today'); await p.click('.entry'); await wait(p); await p.click('#deleteBtn'); await wait(p, 400);
+  await tab(p, 'summary'); const b = await text(p, '#weekBalance');
+  return a.includes('900 kcal') && b.includes('ยังไม่มีวันที่บันทึก') && `after edit: ${a} | after delete: ${b}`;
+});
+T('SIT-06', '+', 'S3 → S2 → S7 → S3', 'Scanned product is remembered; rescanning offline fills from My foods', 'First scan saves barcode to My foods; second scan with internet down fills "จากอาหารของฉัน" with no network call', async (p) => {
+  await p.click('#addBtn'); await wait(p); await p.click('#scanBtn');
+  await p.waitForFunction(() => !document.getElementById('scanDialog').open, null, { timeout: 15000 });
+  await p.click('#entryForm button[type=submit]'); await wait(p, 400);
+  p.off_mode = 'down';
+  let calls = 0; p.on('request', (r) => { if (r.url().includes('openfoodfacts')) calls++; });
+  await p.click('#addBtn'); await wait(p); await p.click('#scanBtn');
+  await p.waitForFunction(() => !document.getElementById('scanDialog').open, null, { timeout: 15000 });
+  const info = await text(p, '#scanInfo'); const kcal = await p.inputValue('#entryForm [name=kcal]');
+  const f = (await p.evaluate(() => DB.all('foods')))[0];
+  return f.barcode === '8850999220000' && info.includes('จากอาหารของฉัน') && kcal === '150' && calls === 0 && `${info}; network calls: ${calls}`;
+});
+T('SIT-07', '+', 'S5 → S1 → S4', 'Planned food → "กินแล้ว" on Today → logged, ticked in Plan, counted in Summary', 'Before: totals 0, row greyed; after: ring 380, plan shows ✓, Summary bar 380', async (p) => {
+  await seedTarget(p);
+  await p.evaluate(() => DB.put('plans', { id: 'pl', date: todayStr(), meal: 'lunch', name: 'สลัดอกไก่', portion: 1, kcal: 380, protein: 35, carbs: 20, fat: 15, done: false, order: 1 }));
+  await p.reload(); await wait(p);
+  const before = await text(p, '.ring'); const planned = await p.isVisible('.entry.planned');
+  await p.click('.ate-btn'); await wait(p, 400);
+  const after = await text(p, '.ring');
+  await tab(p, 'plan'); const plan = await text(p, '.plan-day.today');
+  await tab(p, 'summary'); const aria = await p.getAttribute('.week-chart', 'aria-label');
+  const e = (await p.evaluate(() => DB.all('entries')))[0];
+  return before.startsWith('0') && planned && after.startsWith('380') && plan.includes('✓ สลัดอกไก่') && aria.includes('380 kcal') && e.planId === 'pl' && `ring ${before} → ${after} | plan: ✓ | summary: ${aria.slice(0, 30)}`;
+});
+T('SIT-08', '+', 'S2 → S5, S1', 'Deleting the entry made by "กินแล้ว" puts the plan item back', 'Plan item not done again; Today shows it as planned', async (p) => {
+  await p.evaluate(() => DB.put('plans', { id: 'pl', date: todayStr(), meal: 'lunch', name: 'สลัด', portion: 1, kcal: 380, protein: 0, carbs: 0, fat: 0, done: false, order: 1 }));
+  await p.reload(); await wait(p);
+  await p.click('.ate-btn'); await wait(p, 400);
+  await p.click('.entry:not(.planned)'); await wait(p); await p.click('#deleteBtn'); await wait(p, 400);
+  const plan = await p.evaluate(() => DB.get('plans', 'pl'));
+  return plan.done === false && await p.isVisible('.ate-btn') && 'plan item restored';
+});
+T('SIT-09', '+', 'S5 → S7, S6, S2', 'A new food added from the Plan is available everywhere', 'Shows in My foods, the plan picker and Add food suggestions', async (p) => {
+  await tab(p, 'plan');
+  const today = await p.evaluate(() => todayStr());
+  await p.click(`.slot-add[data-date="${today}"][data-meal=lunch]`); await wait(p); await p.click('#pickNew'); await wait(p);
+  await p.fill('#entryForm [name=name]', 'แกงเขียวหวาน'); await p.fill('#entryForm [name=kcal]', '450'); await p.click('#entryForm button[type=submit]'); await wait(p, 400);
+  await p.click(`.slot-add[data-date="${today}"][data-meal=dinner]`); await wait(p); const picker = await text(p, '#pickList'); await p.click('#pickCancel');
+  await tab(p, 'today'); await p.click('#addBtn'); await wait(p); await p.fill('#foodSearch', 'แกง'); await wait(p); const sugg = await text(p, '#suggestions'); await p.click('#cancelBtn');
+  await tab(p, 'settings'); await p.click('#openFoods'); await wait(p); const mine = await text(p, '#foodsList');
+  return [picker, sugg, mine].every((s) => s.includes('แกงเขียวหวาน')) && 'found in picker, suggestions and My foods';
+});
+T('SIT-10', '+', 'S7 → S2, S6; S1 history', 'Editing a My foods item changes future picks only', 'Suggestion fills new 600 kcal; the food logged earlier stays 500 on Today', async (p) => {
+  await addFood(p, { name: 'ข้าวมันไก่', kcal: 500 });
+  await tab(p, 'settings'); await p.click('#openFoods'); await wait(p);
+  await p.click('#foodsList .open'); await wait(p); await p.fill('#foodEditForm [name=kcal]', '600'); await p.click('#foodEditForm button[type=submit]'); await wait(p, 300); await p.click('#foodsClose');
+  await tab(p, 'today'); const meals = await text(p, '#meals');
+  await p.click('#addBtn'); await wait(p); await p.click('.suggest[data-id]'); await wait(p);
+  const kcal = await p.inputValue('#entryForm [name=kcal]');
+  return kcal === '600' && meals.includes('500') && `new pick ${kcal} kcal; logged entry still 500`;
+});
+T('SIT-11', '+', 'S8 ↔ all', 'Back up, wipe, restore (replace): every screen shows the same data again', 'Entries, photo, My foods, plan, targets and special target all come back', async (p) => {
+  await seedTarget(p);
+  await p.evaluate(async () => {
+    await DB.setSetting('dayTargets', [{ date: todayStr(), kcal: 2300, protein: 0, carbs: 0, fat: 0 }]);
+    await DB.put('foods', { id: 'f', name: 'ส้มตำ', nameLower: 'ส้มตำ', kcal: 200 });
+    await DB.put('plans', { id: 'p', date: todayStr(), meal: 'dinner', name: 'ส้มตำ', kcal: 200, portion: 1, done: false, order: 1 });
+  });
+  await p.reload(); await wait(p);
+  await p.click('#addBtn'); await wait(p);
+  await p.setInputFiles('#photoInput', { name: 'meal.png', mimeType: 'image/png', buffer: PHOTO }); await wait(p, 400);
+  await p.fill('#entryForm [name=name]', 'ไก่ย่าง'); await p.fill('#entryForm [name=kcal]', '350'); await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  await tab(p, 'settings'); await p.evaluate(() => { navigator.canShare = undefined; });
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#exportBtn')]);
+  const file = await dl.path(); const buf = fs.readFileSync(file);
+  await p.evaluate(async () => { for (const s of DB.STORES) await DB.clear(s); });
+  await p.reload(); await wait(p); const wiped = await text(p, '#meals');
+  await tab(p, 'settings');
+  await p.setInputFiles('#importInput', { name: 'backup.json', mimeType: 'application/json', buffer: buf }); await wait(p, 300);
+  await p.click('#restoreDialog button[value=replace]'); await wait(p, 800);
+  await tab(p, 'today'); const meals = await text(p, '#meals'); const ring = await text(p, '.ring'); const thumb = await p.isVisible('img.thumb');
+  await tab(p, 'plan'); const plan = await text(p, '.plan-day.today');
+  const foods = (await p.evaluate(() => DB.all('foods'))).map((f) => f.name).sort().join();
+  return wiped.includes('ยังไม่มีรายการ') && meals.includes('ไก่ย่าง') && meals.includes('ส้มตำ') && ring.includes('2,300') && thumb && plan.includes('ส้มตำ') && foods.includes('ไก่ย่าง') && foods.includes('ส้มตำ') && `restored: ${ring}; photo ${thumb}; foods ${foods}`;
+});
+T('SIT-12', '−', 'S8 ↔ all', 'Restoring the same backup with "merge" does not duplicate data', 'Entry, food and plan counts stay the same after a merge', async (p) => {
+  await seedEntry(p, 'today', 500);
+  await p.evaluate(async () => { await DB.put('foods', { id: 'f', name: 'x', nameLower: 'x', kcal: 1 }); await DB.put('plans', { id: 'p', date: todayStr(), meal: 'lunch', name: 'x', kcal: 1, portion: 1, done: false }); });
+  await tab(p, 'settings'); await p.evaluate(() => { navigator.canShare = undefined; });
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#exportBtn')]);
+  const buf = fs.readFileSync(await dl.path());
+  await p.setInputFiles('#importInput', { name: 'b.json', mimeType: 'application/json', buffer: buf }); await wait(p, 300);
+  await p.click('#restoreDialog button[value=merge]'); await wait(p, 600);
+  const counts = await p.evaluate(async () => [(await DB.all('entries')).length, (await DB.all('foods')).length, (await DB.all('plans')).length]);
+  return counts.join() === '1,1,1' && `entries/foods/plans = ${counts.join('/')}`;
+});
+T('SIT-13', '+', 'S4 → S1', 'Tapping a day on the Summary chart opens it on Today', 'Tap Monday bar → Today shows Monday with its entry', async (p) => {
+  const mon = await p.evaluate(() => mondayOf(todayStr()));
+  await seedEntry(p, mon, 1234);
+  await tab(p, 'summary'); await p.click('.bar-hit >> nth=0'); await wait(p, 400);
+  const sub = await text(p, '#daySub'); const meals = await text(p, '#meals');
+  return await p.isVisible('#view-today') && meals.includes('1,234') && `${sub}: ${meals.slice(0, 40)}`;
+});
+T('SIT-14', '−', 'S8 → S1, S4', 'Days before the first target\'s From date have no target and are left out of the balance', '29 Nov shows "ยังไม่มีเป้าหมายในวันนี้"; balance counts only days from 30 Nov', async (p) => {
+  await p.evaluate(() => DB.setSetting('targetPeriods', [{ from: '2026-11-30', kcal: 2000 }]));
+  await seedEntry(p, '2026-11-29', 3000); await seedEntry(p, '2026-11-30', 1800);
+  await p.evaluate(() => { currentDate = '2026-11-29'; }); await tab(p, 'today');
+  const card = await text(p, '#targetCard');
+  await p.evaluate(() => { summaryStart = '2026-11-01'; summaryMode = 'month'; }); await tab(p, 'summary');
+  const bal = await text(p, '#weekBalance');
+  return card.includes('ยังไม่มีเป้าหมายในวันนี้') && bal.includes('ขาด 200') && bal.includes('ใน 1 วัน') && `29 Nov: no target | Nov balance: ${bal.slice(0, 60)}`;
+});
+T('SIT-15', '−', 'S7 → S1, S5', 'Deleting a My foods item keeps past log entries and plans', 'Entry and plan item using that food are still shown', async (p) => {
+  await addFood(p, { name: 'ข้าวเหนียวมะม่วง', kcal: 450 });
+  const fid = (await p.evaluate(() => DB.all('foods')))[0].id;
+  await p.evaluate((id) => DB.put('plans', { id: 'p', date: todayStr(), meal: 'snack', name: 'ข้าวเหนียวมะม่วง', foodId: id, kcal: 450, portion: 1, done: false, order: 1 }), fid);
+  await tab(p, 'settings'); await p.click('#openFoods'); await wait(p); await p.click('#foodsList .open'); await wait(p); await p.click('#foodDeleteBtn'); await wait(p, 300); await p.click('#foodsClose');
+  await tab(p, 'today'); const meals = await text(p, '#meals');
+  await tab(p, 'plan'); const plan = await text(p, '.plan-day.today');
+  const counts = await p.evaluate(async () => [(await DB.all('foods')).length, (await DB.all('entries')).length]);
+  return counts.join() === '0,1' && meals.includes('ข้าวเหนียวมะม่วง') && plan.includes('ข้าวเหนียวมะม่วง') && 'food removed; entry and plan kept';
+});
+T('SIT-16', '−', 'S8 ↔ all', 'A bad restore file leaves every screen unchanged', 'After the error, Today, Plan and My foods show the same data as before', async (p) => {
+  await seedTarget(p); await seedEntry(p, 'today', 600, 'lunch', { name: 'ผัดซีอิ๊ว' });
+  await p.evaluate(async () => { await DB.put('foods', { id: 'f', name: 'ผัดซีอิ๊ว', nameLower: 'ผัดซีอิ๊ว', kcal: 600 }); await DB.put('plans', { id: 'p', date: todayStr(), meal: 'dinner', name: 'ต้มจืด', kcal: 150, portion: 1, done: false }); });
+  await tab(p, 'settings');
+  await p.setInputFiles('#importInput', { name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('not json') }); await wait(p, 300);
+  const t = await text(p, '#toast');
+  await tab(p, 'today'); const meals = await text(p, '#meals'); const ring = await text(p, '.ring');
+  const counts = await p.evaluate(async () => [(await DB.all('entries')).length, (await DB.all('foods')).length, (await DB.all('plans')).length]);
+  return t.includes('ไม่ใช่ไฟล์สำรอง') && meals.includes('ผัดซีอิ๊ว') && meals.includes('ต้มจืด') && ring.includes('600') && counts.join() === '1,1,1' && `${t}; data unchanged`;
+});
+T('SIT-17', '+', 'Offline (service worker)', 'After the first visit the app opens and saves with no internet', 'Offline reload shows Today; a food can be logged and appears in Summary', async (p) => {
+  await seedTarget(p);
+  await p.waitForFunction(async () => !!(await navigator.serviceWorker.ready).active, null, { timeout: 10000 });
+  await p.reload(); await wait(p, 600);
+  await p.context().setOffline(true);
+  await p.reload(); await wait(p, 600);
+  const title = await text(p, '#dayTitle');
+  await addFood(p, { name: 'ออฟไลน์', kcal: 321 });
+  await tab(p, 'summary'); const aria = await p.getAttribute('.week-chart', 'aria-label');
+  await p.context().setOffline(false);
+  return title === 'วันนี้' && aria.includes('321 kcal') && `offline: ${title}, logged 321 kcal, Summary updated`;
+}, { sw: true });
+
+// ---------- run ----------
+(async () => {
+  const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
+  await new Promise((r) => server.listen(PORT, r));
+  browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${VIDEO}`] });
+  for (const s of SCENARIOS) {
+    if (only && !only.test(s.id)) continue;
+    const sw = SCENARIOS_SW.has(s.id);
+    let status = 'FAIL', actual = '';
+    let page;
+    try {
+      page = await newPage({ sw });
+      const r = await s.fn(page);
+      if (page.errors.length) actual = `console errors: ${page.errors.join(' | ')}`;
+      else if (r) { status = 'PASS'; actual = typeof r === 'string' ? r : 'ok'; }
+      else actual = 'expected result not met';
+      if (status === 'FAIL') await page.screenshot({ path: path.join(OUT, `${s.id}.png`) }).catch(() => {});
+    } catch (err) {
+      actual = `error: ${err.message.split('\n')[0]}`;
+      if (page) await page.screenshot({ path: path.join(OUT, `${s.id}.png`) }).catch(() => {});
+    }
+    if (page) await page.context().close();
+    results.push({ id: s.id, type: s.type === '+' ? 'Positive' : 'Negative', area: s.area, title: s.title, expected: s.expected, status, actual });
+    console.log(`${status === 'PASS' ? '✓' : '✗'} ${s.id} ${s.title}${status === 'PASS' ? '' : `\n    ${actual}`}`);
+  }
+  await browser.close(); server.close();
+  fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify({ ranAt: new Date().toISOString(), browser: `Chromium ${browser.version()}`, results }, null, 2));
+  const pass = results.filter((r) => r.status === 'PASS').length;
+  console.log(`\n${pass}/${results.length} passed. Results: ${path.join(OUT, 'results.json')}`);
+  process.exit(pass === results.length ? 0 : 1);
+})();
