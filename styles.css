@@ -197,3 +197,27 @@ dialog input[type=time], dialog input[type=date] { -webkit-appearance: none; app
 .balance b { font-size: 26px; }
 .balance span { color: var(--muted); font-size: 15px; }
 .balance.good b { color: var(--good); } .balance.over b { color: var(--over); }
+
+/* S5 Week plan */
+.copy-btn { width: 100%; margin-bottom: 12px; }
+.plan-day { padding: 0; overflow: hidden; }
+.plan-head { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 14px; background: var(--primary-soft); }
+.plan-day.today .plan-head b { color: var(--primary); }
+.plan-head .kc { font-size: 14px; color: var(--muted); }
+.plan-head .kc.good { color: var(--good); } .plan-head .kc.warn { color: var(--warn); } .plan-head .kc.over { color: var(--over); }
+.slot { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; border-top: 1px solid var(--line); min-height: 52px; }
+.slot:first-of-type { border-top: 0; }
+.slot-label { width: 52px; flex: none; font-size: 14px; color: var(--muted); }
+.slot-items { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.plan-item { display: flex; align-items: center; gap: 6px; font-size: 15px; }
+.plan-item .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-item small { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.plan-item.done .nm { color: var(--muted); text-decoration: line-through; }
+.plan-item .x { border: 0; background: none; color: var(--muted); width: 32px; height: 32px; font-size: 15px; cursor: pointer; }
+.slot-add { flex: none; width: 40px; height: 40px; border-radius: 10px; border: 1px dashed var(--line); background: none; color: var(--primary); font-size: 22px; cursor: pointer; }
+.pick-list { display: flex; flex-direction: column; max-height: 50vh; overflow-y: auto; }
+.pick-list .empty { padding: 20px 8px; }
+/* Planned foods on Today */
+.entry.planned { cursor: default; opacity: .75; }
+.entry.planned .name div:first-child { font-style: italic; }
+.ate-btn { flex: none; border: 1px solid var(--primary); color: var(--primary); background: none; border-radius: 10px; padding: 6px 12px; font-size: 14px; min-height: 36px; cursor: pointer; }
