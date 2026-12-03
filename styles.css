@@ -267,3 +267,6 @@ body.signed-out .tabbar, body.signed-out .fab, body.signed-out .view { display: 
   background: rgba(220, 38, 38, .08); color: var(--text); }
 .ai-note.ok { background: rgba(124, 58, 237, .10); }
 input.ai-filled { background: rgba(124, 58, 237, .10); }
+/* Sprint 5: label button is a <label> (file picker) */
+#labelBtn { display: flex; cursor: pointer; }
+#labelBtn.disabled { background: var(--line); color: var(--muted); opacity: 1; }

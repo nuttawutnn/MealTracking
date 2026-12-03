@@ -371,9 +371,10 @@ function aiCountText() {
   return aiFull() ? `ใช้ AI ครบ ${ai.limit}/${ai.limit} ครั้งแล้ววันนี้ กรอกเองหรือลองใหม่พรุ่งนี้` : `ใช้ AI วันนี้ ${ai.used}/${ai.limit} ครั้ง`;
 }
 function paintAi() {
-  $('aiCount').textContent = aiCountText();
-  $('aiCount').classList.toggle('full', aiFull());
+  for (const id of ['aiCount', 'labelCount']) { $(id).textContent = aiCountText(); $(id).classList.toggle('full', aiFull()); }
   $('aiBtn').disabled = aiFull() || $('aiBtn').classList.contains('busy');
+  $('labelBtn').classList.toggle('disabled', aiFull() || $('labelBtn').classList.contains('busy'));
+  $('labelInput').disabled = aiFull();
 }
 function setAiNote(text, ok = false) {
   const n = $('aiNote'); n.textContent = text || ''; n.hidden = !text; n.classList.toggle('ok', ok);
@@ -488,11 +489,46 @@ $('portionPlus').addEventListener('click', () => stepPortion(0.5));
 
 // ---------- S3 Barcode scan (ZXing on the camera, Open Food Facts for product data) ----------
 let scannedBarcode = null; // barcode of the product filled into the S2 form, saved with My foods
-function setScanned(code, info) {
+function setScanned(code, info, offerLabel = false) {
   scannedBarcode = code;
   $('scanInfo').hidden = !info;
   $('scanInfo').textContent = info || '';
+  showLabelAi(offerLabel);
 }
+
+// ---------- B4 Barcode not found → AI reads the nutrition label (Release 2, Sprint 5) ----------
+function showLabelAi(on) {
+  $('labelBox').hidden = !on;
+  setLabelNote('');
+  if (on) { paintAi(); loadAiUsage(); }
+}
+function setLabelNote(text, ok = false) {
+  const n = $('labelNote'); n.textContent = text || ''; n.hidden = !text; n.classList.toggle('ok', ok);
+}
+$('labelInput').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file || aiFull()) return;
+  const btn = $('labelBtn');
+  btn.classList.add('busy', 'disabled'); btn.firstChild.textContent = '✨ AI กำลังอ่านฉลาก…';
+  setLabelNote('');
+  let r;
+  try { r = await Backend.aiEstimate(await resizePhoto(file), 'label'); } catch { r = { error: 'ai_failed' }; }
+  btn.classList.remove('busy', 'disabled'); btn.firstChild.textContent = '✨ ถ่ายรูปฉลากโภชนาการ ให้ AI อ่าน';
+  if (r.used != null) ai = { used: r.used, limit: r.limit || 20 };
+  paintAi();
+  if (r.error) {
+    if (r.error !== 'quota') setLabelNote(r.error === 'no_label' ? 'AI อ่านฉลากโภชนาการในรูปนี้ไม่ได้ ถ่ายให้เห็นตารางโภชนาการชัด ๆ หรือกรอกเอง (ไม่นับโควต้า)' : AI_MSG[r.error] || AI_MSG.ai_failed);
+    return;
+  }
+  const x = r.result;
+  clearAiMarks();
+  if (!form.name.value.trim()) { form.name.value = x.name; form.name.classList.add('ai-filled'); }
+  form.portion.value = 1;
+  for (const k of MACRO_KEYS) { form[k].value = x[k]; form[k].classList.add('ai-filled'); }
+  updateTotalLine();
+  setLabelNote(`✨ AI อ่านฉลาก: ${x.name}${x.portion ? ` · 1 ที่ = ${x.portion}` : ''}\nตรวจตัวเลขกับฉลากก่อนบันทึก แอปจะจำบาร์โค้ดนี้ไว้ครั้งหน้า`, true);
+});
 const scanDialog = $('scanDialog');
 let scanReader = null, scanBusy = false;
 let zxingLoad = null;
@@ -614,12 +650,12 @@ async function lookupBarcode(code) {
       updateTotalLine();
       setScanned(code, f.hasNutrition
         ? `จาก Open Food Facts · ${f.basis} · ตรวจค่าก่อนบันทึก`
-        : 'พบชื่อสินค้าใน Open Food Facts แต่ไม่มีข้อมูลโภชนาการ กรุณากรอกจากฉลาก');
+        : 'พบชื่อสินค้าใน Open Food Facts แต่ไม่มีข้อมูลโภชนาการ กรุณากรอกจากฉลาก หรือให้ AI อ่านฉลาก', !f.hasNutrition);
       (f.hasNutrition ? form.portion : form.kcal).focus();
     } else {
       setScanned(code, offline
         ? `ค้นหาออนไลน์ไม่ได้ (ไม่มีเน็ต?) กรอกจากฉลากได้ แอปจะจำบาร์โค้ด ${code} ไว้ให้`
-        : `ไม่พบบาร์โค้ด ${code} ใน Open Food Facts กรอกจากฉลาก แอปจะจำไว้ครั้งหน้า`);
+        : `ไม่พบบาร์โค้ด ${code} ใน Open Food Facts กรอกจากฉลาก หรือให้ AI อ่านฉลาก แอปจะจำไว้ครั้งหน้า`, !offline);
       form.name.focus();
     }
   } catch (err) {
@@ -1236,7 +1272,7 @@ $('importInput').addEventListener('change', async (ev) => {
 });
 
 // ---------- App update: clear cached files only (the data is in the cloud) ----------
-const APP_VERSION = 15; // keep in step with CACHE in sw.js
+const APP_VERSION = 16; // keep in step with CACHE in sw.js
 $('appVersion').textContent = `เวอร์ชัน ${APP_VERSION}`;
 $('refreshAppBtn').addEventListener('click', async () => {
   toast('กำลังล้างแคช…');

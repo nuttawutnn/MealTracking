@@ -685,6 +685,48 @@ T('UT-67', '+', 'B2 AI answer', 'A name typed first is kept; editing a value rem
   return name === 'ข้าวกะเพรา' && !kcalTint && protTint && 'name kept; kcal untinted after edit';
 });
 
+// ---------- Release 2, Sprint 5: barcode not found → AI reads the label (B4) ----------
+async function scanCode(p, code) {
+  await p.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new Error('x')); });
+  await p.click('#scanBtn'); await wait(p); await p.fill('#scanCode', code); await p.click('#scanLookup'); await wait(p, 500);
+}
+const labelPhoto = (p) => p.setInputFiles('#labelInput', { name: 'label.png', mimeType: 'image/png', buffer: PHOTO });
+T('UT-68', '+', 'B4 Barcode + AI label', 'Barcode not found: AI reads the label photo', 'Label button with 0/20; values per serving filled and tinted; note shows the serving; saved food keeps the barcode', async (p) => {
+  p.off_mode = 'missing';
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  const box = await p.isVisible('#labelBox'); const c0 = await text(p, '#labelCount');
+  await labelPhoto(p); await wait(p, 500);
+  const v = await vals(p); const note = await text(p, '#labelNote'); const c1 = await text(p, '#labelCount');
+  await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  const f = (await p.evaluate(() => DB.all('foods')))[0];
+  return box && c0.includes('0/20') && c1.includes('1/20') && v === 'เวเฟอร์ช็อกโกแลต|160|2|19|8.5' && note.includes('1 ซอง (30 g)')
+    && f && f.barcode === '8850039719112' && f.kcal === 160 && `${v}; ${note.split('\n')[0]}; barcode saved`;
+});
+T('UT-69', '−', 'B4 Barcode + AI label', 'Label photo the AI cannot read', 'Message asks for a clearer label photo; not counted; fields stay empty', async (p) => {
+  p.off_mode = 'missing'; await setAi(p, 'no_label');
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  await labelPhoto(p); await wait(p, 500);
+  const note = await text(p, '#labelNote');
+  return note.includes('อ่านฉลาก') && note.includes('ไม่นับโควต้า') && (await text(p, '#labelCount')).includes('0/20') && (await vals(p)) === '||||' && note;
+});
+T('UT-70', '−', 'B4 Barcode + AI label', 'AI quota used up when a barcode is not found', 'Label button greyed out; "ครบ 20/20" message; choosing a file makes no AI call', async (p) => {
+  p.off_mode = 'missing'; await setAi(p, 'ok', 20);
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  const off = await p.$eval('#labelBtn', (b) => b.classList.contains('disabled')); const msg = await text(p, '#labelCount');
+  await p.evaluate(() => { document.getElementById('labelInput').disabled = false; }); await labelPhoto(p); await wait(p, 400);
+  return off && msg.includes('ครบ 20/20') && (await aiCalls(p)) === 0 && msg;
+});
+T('UT-71', '+', 'B4 Barcode + AI label', 'The label button only appears when the label is needed', 'Hidden when Open Food Facts has the nutrition and when the lookup had no internet; shown when the product has no nutrition', async (p) => {
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850999220000'); const found = await p.isVisible('#labelBox');
+  await p.click('#cancelBtn'); await wait(p);
+  p.off_mode = 'down'; await p.click('#addBtn'); await wait(p); await scanCode(p, '0012345678905'); const off = await p.isVisible('#labelBox');
+  await p.click('#cancelBtn'); await wait(p);
+  await p.route('https://world.openfoodfacts.org/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' },
+    body: JSON.stringify({ status: 1, product: { product_name: 'ขนมไม่มีข้อมูล', nutriments: {} } }) }));
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8851234567892'); const noNutr = await p.isVisible('#labelBox');
+  return !found && !off && noNutr && 'found: hidden · offline: hidden · no nutrition: shown';
+});
+
 // =====================================================================
 // SYSTEM INTEGRATION TESTING: screens working together, data flowing between them
 // =====================================================================
@@ -921,6 +963,17 @@ T('SIT-22', '+', 'AI + Today + My foods + Summary + Settings', 'An AI-estimated 
   await tab(p, 'settings'); await wait(p, 300); const ai = await text(p, '#aiToday');
   const foods = await p.evaluate(async () => (await DB.all('foods')).map((f) => `${f.name}:${f.kcal}`).join());
   return meals.includes('650') && aria.includes('650 kcal') && ai.includes('1/20') && foods.includes('ผัดกะเพราหมูสับไข่ดาว:650') && clean && `AI today ${ai}; ${foods}`;
+});
+
+T('SIT-23', '+', 'Scan + AI label + My foods + Today', 'A label read by AI is remembered: the next scan of that barcode needs no AI', 'Second scan fills from My foods; only 1 AI call in total; both entries on Today', async (p) => {
+  p.off_mode = 'missing';
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  await labelPhoto(p); await wait(p, 500); await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  await p.click('#addBtn'); await wait(p); await scanCode(p, '8850039719112');
+  const info = await text(p, '#scanInfo'); const box = await p.isVisible('#labelBox'); const kcal = await p.inputValue('#entryForm [name=kcal]');
+  await p.click('#entryForm button[type=submit]'); await wait(p, 500);
+  const n = (await text(p, '#meals')).split('เวเฟอร์ช็อกโกแลต').length - 1;
+  return info.includes('อาหารของฉัน') && !box && kcal === '160' && (await aiCalls(p)) === 1 && n === 2 && `2nd scan: ${info}; AI calls 1; 2 entries`;
 });
 
 // ---------- run ----------
