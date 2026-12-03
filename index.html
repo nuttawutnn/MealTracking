@@ -34,18 +34,18 @@
   <!-- S4 Summary -->
   <section class="view" id="view-summary" hidden>
     <header class="topbar">
-      <button class="nav-btn" id="prevWeek" aria-label="สัปดาห์ก่อนหน้า">‹</button>
-      <button class="title-btn" id="weekLabel" aria-label="กลับไปสัปดาห์นี้"><span class="title" id="weekTitle"></span><span class="subtitle" id="weekSub"></span></button>
-      <button class="nav-btn" id="nextWeek" aria-label="สัปดาห์ถัดไป">›</button>
+      <button class="nav-btn" id="prevWeek" aria-label="ก่อนหน้า">‹</button>
+      <button class="title-btn" id="weekLabel" aria-label="กลับไปช่วงปัจจุบัน"><span class="title" id="weekTitle"></span><span class="subtitle" id="weekSub"></span></button>
+      <button class="nav-btn" id="nextWeek" aria-label="ถัดไป">›</button>
     </header>
     <div class="content">
+      <div class="segmented" id="summaryMode"><button type="button" data-mode="week" class="on">สัปดาห์</button><button type="button" data-mode="month">เดือน</button></div>
       <div class="card">
         <p class="card-title">แคลอรี่ต่อวัน<small>แตะแท่งเพื่อดูวันนั้น</small></p>
         <div id="weekChart"></div>
         <div class="legend"><span><i class="dot good"></i>ต่ำกว่า 90%</span><span><i class="dot warn"></i>90–105%</span><span><i class="dot over"></i>เกิน 105%</span><span><i class="dash"></i>เป้าหมาย</span></div>
       </div>
-      <div class="card" id="weekAvg"></div>
-      <div class="card" id="weekMacros"></div>
+      <div class="card" id="weekBalance"></div>
     </div>
   </section>
 
