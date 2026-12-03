@@ -132,3 +132,11 @@ dialog.sheet.tall { height: 92vh; }
 .food-row .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 52px; border: 0; background: none; text-align: left; font-size: 16px; color: var(--text); cursor: pointer; }
 .food-row .open .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .food-row .open small { color: var(--muted); font-size: 13px; white-space: nowrap; }
+
+/* iPhone fixes: Safari's time and date fields are wider than other inputs */
+dialog input[type=time], dialog input[type=date] { -webkit-appearance: none; appearance: none; min-width: 0; min-height: 46px; text-align: left; display: block; }
+.row > label { min-width: 0; }
+.portion-row { display: flex; align-items: center; gap: 8px; }
+.portion-label { flex: 1; font-size: 13px; color: var(--muted); }
+.portion-row input { width: 80px; flex: none; text-align: center; }
+.step-btn { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-size: 22px; color: var(--primary); cursor: pointer; flex: none; }

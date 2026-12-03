@@ -110,7 +110,12 @@
           </select>
         </label>
         <label>เวลา<input name="time" type="time" required></label>
-        <label>จำนวน (ที่)<input name="portion" type="number" inputmode="decimal" min="0.25" step="0.25" value="1" required></label>
+      </div>
+      <div class="portion-row">
+        <span class="portion-label">จำนวน (ที่)</span>
+        <button type="button" class="step-btn" id="portionMinus" aria-label="ลดจำนวน">−</button>
+        <input name="portion" type="number" inputmode="decimal" min="0.25" step="any" value="1" required aria-label="จำนวนที่">
+        <button type="button" class="step-btn" id="portionPlus" aria-label="เพิ่มจำนวน">+</button>
       </div>
       <p class="list-label">ค่าต่อ 1 ที่</p>
       <div class="row">
