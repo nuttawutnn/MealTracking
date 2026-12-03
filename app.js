@@ -188,13 +188,24 @@ async function resizePhoto(file) {
   canvas.getContext('2d').drawImage(img, 0, 0, w, h);
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('encode'))), 'image/jpeg', PHOTO_QUALITY));
 }
+// Photos are stored as ArrayBuffer + type: Safari (private mode, some versions)
+// cannot store Blob objects in IndexedDB. Older records may still hold a Blob.
+function photoBlob(p) {
+  if (!p) return null;
+  if (p.image instanceof Blob) return p.image;
+  if (p.data) return new Blob([p.data], { type: p.type || 'image/jpeg' });
+  return null;
+}
+async function photoRecord(id, blob) {
+  return { id, data: await blob.arrayBuffer(), type: blob.type || 'image/jpeg', createdAt: Date.now() };
+}
 const photoUrls = new Map(); // photoId -> object URL (cache for thumbnails)
 async function photoUrl(id) {
   if (!id) return null;
   if (photoUrls.has(id)) return photoUrls.get(id);
-  const p = await DB.get('photos', id);
-  if (!p || !(p.image instanceof Blob)) return null;
-  const url = URL.createObjectURL(p.image);
+  const blob = photoBlob(await DB.get('photos', id));
+  if (!blob) return null;
+  const url = URL.createObjectURL(blob);
   photoUrls.set(id, url);
   return url;
 }
@@ -297,10 +308,29 @@ $('photoRemove').addEventListener('click', () => {
   keepPhotoId = null;
   showPhoto(null);
 });
+function stepPortion(d) {
+  const v = Math.max(0.5, Math.round(((num(form.portion.value) || 1) + d) * 2) / 2);
+  form.portion.value = v;
+  updateTotalLine();
+}
+$('portionMinus').addEventListener('click', () => stepPortion(-0.5));
+$('portionPlus').addEventListener('click', () => stepPortion(0.5));
 $('scanBtn').addEventListener('click', () => toast('สแกนบาร์โค้ดจะมาในสปรินต์ 3'));
 
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
+  const btn = form.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    await saveEntry();
+  } catch (err) {
+    console.error(err);
+    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+async function saveEntry() {
   const name = form.name.value.trim();
   if (!name) return;
   const portion = num(form.portion.value);
@@ -313,7 +343,7 @@ form.addEventListener('submit', async (ev) => {
   let photoId = keepPhotoId;
   if (pendingPhoto) {
     photoId = uid();
-    await DB.put('photos', { id: photoId, image: pendingPhoto.blob, createdAt: Date.now() });
+    await DB.put('photos', await photoRecord(photoId, pendingPhoto.blob));
     URL.revokeObjectURL(pendingPhoto.url);
     pendingPhoto = null;
   }
@@ -333,7 +363,7 @@ form.addEventListener('submit', async (ev) => {
   await DB.put('entries', entry);
   dialog.close();
   renderToday();
-});
+}
 $('deleteBtn').addEventListener('click', async () => {
   if (editingId && confirm('ลบรายการนี้?')) {
     const old = await DB.get('entries', editingId);
@@ -446,8 +476,12 @@ $('saveTargets').addEventListener('click', async () => {
     t[k] = num(v);
   }
   if (!t.kcal) { toast('กรุณาใส่เป้าหมายแคลอรี่'); tForm.kcal.focus(); return; }
-  await DB.setSetting('targets', t);
-  toast('บันทึกเป้าหมายแล้ว');
+  try {
+    await DB.setSetting('targets', t);
+    toast('บันทึกเป้าหมายแล้ว');
+  } catch (err) {
+    toast(`บันทึกไม่สำเร็จ (${err && (err.name || err.message) || 'error'})`);
+  }
 });
 
 // ---------- Backup / restore ----------
@@ -459,7 +493,11 @@ async function buildBackup() {
   for (const s of DB.STORES) {
     const rows = await DB.all(s);
     if (s === 'photos') {
-      for (const p of rows) if (p.image instanceof Blob) p.image = await blobToDataUrl(p.image);
+      for (const p of rows) {
+        const blob = photoBlob(p);
+        if (blob) p.image = await blobToDataUrl(blob);
+        delete p.data;
+      }
     }
     data[s] = rows;
   }
@@ -510,7 +548,11 @@ $('importInput').addEventListener('change', async (ev) => {
       if (!Array.isArray(data[s])) continue;
       if (mode === 'replace') await DB.clear(s);
       for (const row of data[s]) {
-        if (s === 'photos' && typeof row.image === 'string') row.image = await dataUrlToBlob(row.image);
+        if (s === 'photos' && typeof row.image === 'string') {
+          const blob = await dataUrlToBlob(row.image);
+          row.data = await blob.arrayBuffer(); row.type = blob.type || 'image/jpeg';
+          delete row.image;
+        }
         if (s === 'entries' && row.portion == null) row.portion = 1;
         if (s === 'settings' && row.key === 'lastBackupAt') continue;
         await DB.put(s, row);
