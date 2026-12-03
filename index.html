@@ -58,7 +58,7 @@
       <button class="btn primary block" id="saveTargets">บันทึกเป้าหมาย</button>
 
       <div class="card list">
-        <div class="list-row muted-row">อาหารของฉัน<span class="unit">เร็วๆ นี้</span></div>
+        <button class="list-row link-dark" id="openFoods">อาหารของฉัน<span class="unit" id="foodsCount">›</span></button>
       </div>
 
       <p class="group-label">ข้อมูล</p>
@@ -78,13 +78,26 @@
     <button class="tab" data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>ตั้งค่า</button>
   </nav>
 
-  <!-- S2 Add / edit food (full version in sprint 2) -->
+  <!-- S2 Add / edit food -->
   <dialog id="entryDialog" class="sheet">
     <form id="entryForm" method="dialog">
       <div class="sheet-head">
         <button type="button" class="text-btn" id="cancelBtn">ยกเลิก</button>
         <h2 id="dialogTitle">เพิ่มอาหาร</h2>
         <span class="spacer-44"></span>
+      </div>
+      <div class="row">
+        <label class="btn photo-btn">📷 ถ่ายรูป<input type="file" id="photoInput" accept="image/*" hidden></label>
+        <button type="button" class="btn" id="scanBtn">▥ สแกนบาร์โค้ด</button>
+      </div>
+      <div id="searchBox">
+        <input id="foodSearch" class="search" type="search" placeholder="🔍 ค้นหาอาหารของฉัน" autocomplete="off" enterkeyhint="search">
+        <p class="list-label" id="suggestLabel">จากอาหารของฉัน</p>
+        <div id="suggestions"></div>
+      </div>
+      <div class="photo-preview" id="photoPreview" hidden>
+        <img id="photoImg" alt="รูปมื้ออาหาร">
+        <button type="button" class="photo-remove" id="photoRemove" aria-label="ลบรูป">✕</button>
       </div>
       <label>ชื่ออาหาร<input name="name" required autocomplete="off" placeholder="เช่น ผัดกะเพราหมูไข่ดาว"></label>
       <div class="row">
@@ -97,15 +110,53 @@
           </select>
         </label>
         <label>เวลา<input name="time" type="time" required></label>
+        <label>จำนวน (ที่)<input name="portion" type="number" inputmode="decimal" min="0.25" step="0.25" value="1" required></label>
       </div>
+      <p class="list-label">ค่าต่อ 1 ที่</p>
       <div class="row">
         <label>แคลอรี่<input name="kcal" type="number" inputmode="decimal" min="0" step="any" required></label>
         <label>โปรตีน g<input name="protein" type="number" inputmode="decimal" min="0" step="any"></label>
         <label>คาร์บ g<input name="carbs" type="number" inputmode="decimal" min="0" step="any"></label>
         <label>ไขมัน g<input name="fat" type="number" inputmode="decimal" min="0" step="any"></label>
       </div>
+      <p class="hint total-line" id="totalLine"></p>
       <button type="submit" class="btn primary block">บันทึก</button>
       <button type="button" id="deleteBtn" class="btn danger block" hidden>ลบรายการนี้</button>
+    </form>
+  </dialog>
+
+  <!-- S7 My foods -->
+  <dialog id="foodsDialog" class="sheet tall">
+    <div class="sheet-body">
+      <div class="sheet-head">
+        <span class="spacer-44"></span>
+        <h2>อาหารของฉัน</h2>
+        <button type="button" class="text-btn" id="foodsClose">เสร็จ</button>
+      </div>
+      <input id="foodsSearch" class="search" type="search" placeholder="🔍 ค้นหา" autocomplete="off">
+      <div id="foodsList"></div>
+    </div>
+  </dialog>
+
+  <!-- Edit one My foods item -->
+  <dialog id="foodEditDialog" class="sheet">
+    <form id="foodEditForm" method="dialog">
+      <div class="sheet-head">
+        <button type="button" class="text-btn" id="foodEditCancel">ยกเลิก</button>
+        <h2>แก้ไขอาหารของฉัน</h2>
+        <span class="spacer-44"></span>
+      </div>
+      <label>ชื่ออาหาร<input name="name" required autocomplete="off"></label>
+      <p class="list-label">ค่าต่อ 1 ที่</p>
+      <div class="row">
+        <label>แคลอรี่<input name="kcal" type="number" inputmode="decimal" min="0" step="any" required></label>
+        <label>โปรตีน g<input name="protein" type="number" inputmode="decimal" min="0" step="any"></label>
+        <label>คาร์บ g<input name="carbs" type="number" inputmode="decimal" min="0" step="any"></label>
+        <label>ไขมัน g<input name="fat" type="number" inputmode="decimal" min="0" step="any"></label>
+      </div>
+      <p class="hint">การแก้ไขที่นี่ไม่เปลี่ยนรายการที่บันทึกไปแล้ว</p>
+      <button type="submit" class="btn primary block">บันทึก</button>
+      <button type="button" id="foodDeleteBtn" class="btn danger block">ลบออกจากอาหารของฉัน</button>
     </form>
   </dialog>
 

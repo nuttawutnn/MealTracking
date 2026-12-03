@@ -97,11 +97,15 @@ async function renderToday() {
     const kcal = items.reduce((s, e) => s + num(e.kcal), 0);
     return `<section class="meal-group"><h3>${label}<small>${fmt0(kcal)} kcal</small></h3>
       ${items.map((e) => `<button class="entry" data-id="${e.id}">
+        ${e.photoId ? `<img class="thumb" data-photo="${e.photoId}" alt="">` : ''}
         <div class="name"><div>${escapeHtml(e.name)}</div>
-          <div class="macros">${e.time} · P ${fmt(num(e.protein))} · C ${fmt(num(e.carbs))} · F ${fmt(num(e.fat))}</div></div>
+          <div class="macros">${e.time}${num(e.portion) && num(e.portion) !== 1 ? ` · ×${fmt(num(e.portion))}` : ''} · P ${fmt(num(e.protein))} · C ${fmt(num(e.carbs))} · F ${fmt(num(e.fat))}</div></div>
         <div class="kcal">${fmt0(num(e.kcal))}</div></button>`).join('')}
     </section>`;
   }).join('');
+  for (const img of container.querySelectorAll('img[data-photo]')) {
+    photoUrl(img.dataset.photo).then((url) => { if (url) img.src = url; else img.remove(); });
+  }
 }
 
 function ringSvg(eaten, target, st) {
@@ -137,49 +141,210 @@ function setTargetsCard(tot) {
 }
 $('targetCard').addEventListener('click', (ev) => { if (ev.target.id === 'goSettings') showView('settings'); });
 
-// ---------- S2 Add / edit (basic; full version in sprint 2) ----------
-function openDialog(entry) {
+// ---------- My foods helpers ----------
+const MACRO_KEYS = ['kcal', 'protein', 'carbs', 'fat'];
+const norm = (name) => name.trim().toLowerCase().replace(/\s+/g, ' ');
+function rankFoods(foods, q) {
+  const nq = norm(q);
+  return foods
+    .filter((f) => !nq || f.nameLower.includes(nq))
+    .sort((a, b) => (b.favourite - a.favourite)
+      || ((nq && a.nameLower.startsWith(nq)) ? -1 : 0) - ((nq && b.nameLower.startsWith(nq)) ? -1 : 0)
+      || (b.useCount || 0) - (a.useCount || 0)
+      || (b.lastUsed || 0) - (a.lastUsed || 0));
+}
+// Save or update the My foods item matching this name (per-portion values).
+async function rememberFood(name, per) {
+  const nameLower = norm(name);
+  const existing = (await DB.byIndex('foods', 'nameLower', nameLower))[0];
+  const food = {
+    ...(existing || { id: uid(), favourite: 0, useCount: 0, source: 'manual', barcode: null }),
+    name: name.trim(), nameLower, ...per,
+    useCount: (existing ? existing.useCount || 0 : 0) + 1,
+    lastUsed: Date.now(),
+  };
+  await DB.put('foods', food);
+  return food;
+}
+
+// ---------- Photos ----------
+const PHOTO_MAX = 1080, PHOTO_QUALITY = 0.7;
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('image')); };
+    img.src = url;
+  });
+}
+// Resize to 1080 px on the long side, JPEG ~70% (keeps storage small).
+async function resizePhoto(file) {
+  const img = await loadImage(file);
+  const scale = Math.min(1, PHOTO_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('encode'))), 'image/jpeg', PHOTO_QUALITY));
+}
+const photoUrls = new Map(); // photoId -> object URL (cache for thumbnails)
+async function photoUrl(id) {
+  if (!id) return null;
+  if (photoUrls.has(id)) return photoUrls.get(id);
+  const p = await DB.get('photos', id);
+  if (!p || !(p.image instanceof Blob)) return null;
+  const url = URL.createObjectURL(p.image);
+  photoUrls.set(id, url);
+  return url;
+}
+async function deletePhoto(id) {
+  if (!id) return;
+  await DB.remove('photos', id);
+  if (photoUrls.has(id)) { URL.revokeObjectURL(photoUrls.get(id)); photoUrls.delete(id); }
+}
+
+// ---------- S2 Add / edit food ----------
+let pendingPhoto = null;   // { blob, url } chosen in this sheet, not saved yet
+let keepPhotoId = null;    // existing photo kept while editing
+let allFoods = [];
+
+function readPer() {
+  const per = {};
+  for (const k of MACRO_KEYS) per[k] = num(form[k].value);
+  return per;
+}
+function updateTotalLine() {
+  const portion = num(form.portion.value) || 1;
+  const per = readPer();
+  $('totalLine').textContent = portion === 1 ? '' :
+    `รวม ${fmt(portion)} ที่: ${fmt0(per.kcal * portion)} kcal · P ${fmt(per.protein * portion)} · C ${fmt(per.carbs * portion)} · F ${fmt(per.fat * portion)}`;
+}
+function renderSuggestions() {
+  const q = $('foodSearch').value;
+  const list = rankFoods(allFoods, q).slice(0, q ? 8 : 5);
+  $('suggestLabel').hidden = !list.length && !q.trim();
+  $('suggestLabel').textContent = q.trim() ? 'จากอาหารของฉัน' : 'ใช้บ่อย';
+  let html = list.map((f) => `<button type="button" class="suggest" data-id="${f.id}">
+      <span class="star${f.favourite ? '' : ' off'}">★</span><span class="nm">${escapeHtml(f.name)}</span><span class="kc">${fmt0(f.kcal)} kcal</span></button>`).join('');
+  if (q.trim() && !list.some((f) => f.nameLower === norm(q))) {
+    html += `<button type="button" class="suggest new" data-new="1"><span class="star off">＋</span><span class="nm">ใช้ชื่อ “${escapeHtml(q.trim())}”</span></button>`;
+  }
+  $('suggestions').innerHTML = html;
+}
+function showPhoto(url) {
+  $('photoPreview').hidden = !url;
+  $('photoImg').src = url || '';
+}
+async function openDialog(entry) {
   form.reset();
   editingId = entry ? entry.id : null;
+  pendingPhoto = null;
+  keepPhotoId = entry ? entry.photoId || null : null;
   $('dialogTitle').textContent = entry ? 'แก้ไขอาหาร' : 'เพิ่มอาหาร';
   $('deleteBtn').hidden = !entry;
+  $('searchBox').hidden = !!entry;
+  $('foodSearch').value = '';
   const now = new Date();
   const time = entry ? entry.time : `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   form.time.value = time;
   form.meal.value = entry ? entry.meal : guessMeal(time);
+  form.portion.value = entry ? num(entry.portion) || 1 : 1;
   if (entry) {
     form.name.value = entry.name;
-    for (const k of ['kcal', 'protein', 'carbs', 'fat']) form[k].value = entry[k] ?? '';
+    const portion = num(entry.portion) || 1;
+    const per = entry.per || Object.fromEntries(MACRO_KEYS.map((k) => [k, num(entry[k]) / portion]));
+    for (const k of MACRO_KEYS) form[k].value = Math.round(per[k] * 10) / 10;
   }
+  showPhoto(keepPhotoId ? await photoUrl(keepPhotoId) : null);
+  allFoods = await DB.all('foods');
+  renderSuggestions();
+  updateTotalLine();
   dialog.showModal();
 }
+function fillFromFood(f) {
+  form.name.value = f.name;
+  for (const k of MACRO_KEYS) form[k].value = f[k] || '';
+  form.portion.value = 1;
+  $('foodSearch').value = '';
+  renderSuggestions();
+  updateTotalLine();
+}
+$('foodSearch').addEventListener('input', renderSuggestions);
+$('suggestions').addEventListener('click', (ev) => {
+  const b = ev.target.closest('.suggest');
+  if (!b) return;
+  if (b.dataset.new) { form.name.value = $('foodSearch').value.trim(); $('foodSearch').value = ''; renderSuggestions(); form.kcal.focus(); return; }
+  const f = allFoods.find((x) => x.id === b.dataset.id);
+  if (f) fillFromFood(f);
+});
+form.addEventListener('input', (ev) => { if (ev.target.name === 'portion' || MACRO_KEYS.includes(ev.target.name)) updateTotalLine(); });
+$('photoInput').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  try {
+    const blob = await resizePhoto(file);
+    if (pendingPhoto) URL.revokeObjectURL(pendingPhoto.url);
+    pendingPhoto = { blob, url: URL.createObjectURL(blob) };
+    showPhoto(pendingPhoto.url);
+  } catch {
+    toast('เปิดรูปนี้ไม่ได้');
+  }
+});
+$('photoRemove').addEventListener('click', () => {
+  if (pendingPhoto) { URL.revokeObjectURL(pendingPhoto.url); pendingPhoto = null; }
+  keepPhotoId = null;
+  showPhoto(null);
+});
+$('scanBtn').addEventListener('click', () => toast('สแกนบาร์โค้ดจะมาในสปรินต์ 3'));
+
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
+  const name = form.name.value.trim();
+  if (!name) return;
+  const portion = num(form.portion.value);
+  if (portion <= 0) { toast('จำนวนต้องมากกว่า 0'); return; }
+  const per = readPer();
+  if (MACRO_KEYS.some((k) => per[k] < 0)) { toast('ค่าต้องไม่ติดลบ'); return; }
   const old = editingId ? await DB.get('entries', editingId) : null;
+
+  // Photo: save the new one, drop a replaced or removed one.
+  let photoId = keepPhotoId;
+  if (pendingPhoto) {
+    photoId = uid();
+    await DB.put('photos', { id: photoId, image: pendingPhoto.blob, createdAt: Date.now() });
+    URL.revokeObjectURL(pendingPhoto.url);
+    pendingPhoto = null;
+  }
+  if (old && old.photoId && old.photoId !== photoId) await deletePhoto(old.photoId);
+
+  const food = await rememberFood(name, per);
   const entry = {
     ...(old || {}),
     id: editingId || uid(),
     date: old ? old.date : currentDate,
-    name: form.name.value.trim(),
-    meal: form.meal.value,
-    time: form.time.value,
-    portion: old ? num(old.portion) || 1 : 1,
-    kcal: num(form.kcal.value), protein: num(form.protein.value), carbs: num(form.carbs.value), fat: num(form.fat.value),
+    name, meal: form.meal.value, time: form.time.value,
+    portion, per,
+    kcal: per.kcal * portion, protein: per.protein * portion, carbs: per.carbs * portion, fat: per.fat * portion,
+    foodId: food.id, photoId: photoId || null,
     updatedAt: Date.now(),
   };
-  if (!entry.name) return;
   await DB.put('entries', entry);
   dialog.close();
   renderToday();
 });
 $('deleteBtn').addEventListener('click', async () => {
   if (editingId && confirm('ลบรายการนี้?')) {
+    const old = await DB.get('entries', editingId);
+    if (old && old.photoId) await deletePhoto(old.photoId);
     await DB.remove('entries', editingId);
     dialog.close();
     renderToday();
   }
 });
 $('cancelBtn').addEventListener('click', () => dialog.close());
+dialog.addEventListener('close', () => { if (pendingPhoto) { URL.revokeObjectURL(pendingPhoto.url); pendingPhoto = null; } });
 $('addBtn').addEventListener('click', () => openDialog());
 $('meals').addEventListener('click', async (ev) => {
   const btn = ev.target.closest('.entry');
@@ -191,6 +356,62 @@ $('prevDay').addEventListener('click', () => { currentDate = shiftDate(currentDa
 $('nextDay').addEventListener('click', () => { currentDate = shiftDate(currentDate, 1); renderToday(); });
 $('dayLabel').addEventListener('click', () => { currentDate = todayStr(); renderToday(); });
 
+// ---------- S7 My foods ----------
+const foodsDialog = $('foodsDialog');
+const feDialog = $('foodEditDialog');
+const feForm = $('foodEditForm');
+let editingFoodId = null;
+async function renderFoods() {
+  allFoods = await DB.all('foods');
+  const list = rankFoods(allFoods, $('foodsSearch').value);
+  $('foodsList').innerHTML = list.length ? list.map((f) => `<div class="food-row">
+      <button class="star-btn${f.favourite ? '' : ' off'}" data-star="${f.id}" aria-label="รายการโปรด">★</button>
+      <button class="open" data-id="${f.id}"><span class="nm">${escapeHtml(f.name)}</span><small>${fmt0(f.kcal)} kcal ›</small></button></div>`).join('')
+    : `<p class="empty">${allFoods.length ? 'ไม่พบอาหารที่ค้นหา' : 'ยังไม่มีอาหาร<br>อาหารที่คุณบันทึกจะถูกจำไว้ที่นี่อัตโนมัติ'}</p>`;
+}
+$('openFoods').addEventListener('click', async () => { $('foodsSearch').value = ''; await renderFoods(); foodsDialog.showModal(); });
+$('foodsClose').addEventListener('click', () => { foodsDialog.close(); renderSettings(); });
+$('foodsSearch').addEventListener('input', renderFoods);
+$('foodsList').addEventListener('click', async (ev) => {
+  const star = ev.target.closest('[data-star]');
+  if (star) {
+    const f = await DB.get('foods', star.dataset.star);
+    f.favourite = f.favourite ? 0 : 1;
+    await DB.put('foods', f);
+    renderFoods();
+    return;
+  }
+  const open = ev.target.closest('.open');
+  if (!open) return;
+  const f = await DB.get('foods', open.dataset.id);
+  if (!f) return;
+  editingFoodId = f.id;
+  feForm.name.value = f.name;
+  for (const k of MACRO_KEYS) feForm[k].value = f[k] ?? '';
+  feDialog.showModal();
+});
+feForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = await DB.get('foods', editingFoodId);
+  const name = feForm.name.value.trim();
+  if (!f || !name) return;
+  const clash = (await DB.byIndex('foods', 'nameLower', norm(name))).find((x) => x.id !== f.id);
+  if (clash) { toast('มีอาหารชื่อนี้อยู่แล้ว'); return; }
+  f.name = name; f.nameLower = norm(name);
+  for (const k of MACRO_KEYS) f[k] = num(feForm[k].value);
+  await DB.put('foods', f);
+  feDialog.close();
+  renderFoods();
+});
+$('foodEditCancel').addEventListener('click', () => feDialog.close());
+$('foodDeleteBtn').addEventListener('click', async () => {
+  if (editingFoodId && confirm('ลบออกจากอาหารของฉัน? (รายการที่บันทึกไปแล้วยังอยู่)')) {
+    await DB.remove('foods', editingFoodId);
+    feDialog.close();
+    renderFoods();
+  }
+});
+
 // ---------- S8 Settings ----------
 const tForm = $('targetsForm');
 async function renderSettings() {
@@ -200,6 +421,8 @@ async function renderSettings() {
   const last = await DB.getSetting('lastBackupAt');
   const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
   $('lastBackup').textContent = last == null ? 'ยังไม่เคยสำรอง' : days === 0 ? 'ล่าสุดวันนี้' : `ล่าสุด ${days} วันที่แล้ว`;
+  const foodsN = (await DB.all('foods')).length;
+  $('foodsCount').textContent = foodsN ? `${foodsN} รายการ ›` : '›';
   const hasData = (await DB.all('entries')).length > 0;
   const warn = $('backupWarn');
   warn.hidden = !(hasData && (last == null || days > BACKUP_WARN_DAYS));
