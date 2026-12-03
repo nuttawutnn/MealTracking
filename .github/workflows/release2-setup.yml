@@ -78,6 +78,18 @@ jobs:
           url=$(grep -oE "https://$PREVIEW_ALIAS-[a-z0-9.-]+workers\.dev" /tmp/cf.txt | head -1 || true)
           echo "- Preview: ${url:-see log}" >> /tmp/report.txt
 
+      - name: Cloudflare build log (diagnostic)
+        if: always()
+        continue-on-error: true
+        env: { CLOUDFLARE_API_TOKEN: '${{ secrets.CLOUDFLARE_API_TOKEN }}' }
+        run: |
+          b=2b67959c-ce64-4f3c-b6fc-c6dd6b378f10
+          curl -sS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/builds/builds/$b/logs" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" > /tmp/bl.json || true
+          { echo "<details><summary>Cloudflare build $b log</summary>"; echo; echo '```';
+            jq -r '(.result.lines // [])[] | (if type=="array" then .[1] else . end)' /tmp/bl.json 2>/dev/null | tail -25 || head -c 800 /tmp/bl.json;
+            jq -r '.errors[]?.message' /tmp/bl.json 2>/dev/null; echo '```'; echo "</details>"; } >> /tmp/report.txt
+
       - name: Report on the pull request
         if: always()
         env: { GH_TOKEN: '${{ github.token }}' }
